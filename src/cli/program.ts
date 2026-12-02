@@ -1,5 +1,8 @@
+import { createInterface } from 'node:readline/promises';
 import { Command } from 'commander';
 import YAML from 'yaml';
+import { describeChange, formatAccountTable } from '../accounts/format.js';
+import type { AccountChange } from '../accounts/manager.js';
 import { createAppContext, type AppContext } from '../context.js';
 import { explainKey } from '../config/manager.js';
 import { formatChecks, runDoctor } from '../doctor/doctor.js';
@@ -49,11 +52,42 @@ export function buildClaudeArgs(input: {
 }
 
 function ctx(): AppContext {
-  return createAppContext();
+  const app = createAppContext();
+  printWarnings(app.loaded.warnings);
+  return app;
 }
 
 function printWarnings(warnings: string[]): void {
   for (const w of warnings) process.stderr.write(`csr: warning: ${w}\n`);
+}
+
+function reportChange(change: AccountChange): void {
+  if (change.output) process.stdout.write(`${change.output}\n`);
+  for (const line of describeChange(change)) process.stdout.write(`csr: ${line}\n`);
+}
+
+export function parsePriority(
+  n: string | undefined,
+  opts: { first?: boolean; last?: boolean },
+): number | 'first' | 'last' {
+  const given = [n !== undefined, !!opts.first, !!opts.last].filter(Boolean).length;
+  if (given !== 1) {
+    throw new CsrError('Give exactly one of: a number, --first, --last.', 'BAD_ARGUMENT', 2);
+  }
+  if (opts.first) return 'first';
+  if (opts.last) return 'last';
+  if (!/^-?\d+$/.test(n!)) throw new CsrError(`Priority must be an integer, got "${n}"`, 'BAD_ARGUMENT', 2);
+  return Number(n);
+}
+
+async function confirm(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) {
+    throw new CsrError('Confirmation needed but stdin is not a terminal; pass --yes.', 'NOT_A_TTY', 2);
+  }
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  const answer = await rl.question(`${question} [y/N] `);
+  rl.close();
+  return /^y(es)?$/i.test(answer.trim());
 }
 
 async function runAction(
@@ -189,6 +223,77 @@ export function buildProgram(passthrough: string[]): Command {
     .action((opts: { lines: string }) => {
       process.stdout.write(`${ctx().adapter.tailLog(Number(opts.lines) || 40)}\n`);
     });
+
+  const accounts = program.command('accounts').description('manage the account pool');
+  accounts
+    .command('list', { isDefault: true })
+    .description('list accounts, with live status and quota when the proxy runs')
+    .option('--json', 'machine-readable output (no tokens)')
+    .action(async (opts: { json?: boolean }) => {
+      const app = ctx();
+      const rows = await app.accounts.list();
+      const running = rows.some((r) => r.live !== undefined);
+      process.stdout.write(
+        opts.json ? `${JSON.stringify(rows, null, 2)}\n` : `${formatAccountTable(rows, running)}\n`,
+      );
+    });
+  accounts
+    .command('add')
+    .description('sign a Claude subscription account in through the browser')
+    .option('--name <name>', 'account name (default: the account email)')
+    .option('--paste', 'copy/paste the sign-in code instead of the local browser callback')
+    .action(async (opts: { name?: string; paste?: boolean }) => {
+      const app = ctx();
+      if (!process.stdin.isTTY) {
+        throw new CsrError('`csr accounts add` needs an interactive terminal.', 'NOT_A_TTY', 2);
+      }
+      reportChange(await app.accounts.add(opts));
+      printWarnings(app.accounts.warnings);
+    });
+  accounts
+    .command('relogin <name>')
+    .description('sign an existing account in again')
+    .option('--paste', 'copy/paste the sign-in code instead of the local browser callback')
+    .action(async (name: string, opts: { paste?: boolean }) => {
+      if (!process.stdin.isTTY) {
+        throw new CsrError('`csr accounts relogin` needs an interactive terminal.', 'NOT_A_TTY', 2);
+      }
+      reportChange(await ctx().accounts.relogin(name, opts));
+    });
+  accounts
+    .command('disable <name>')
+    .description('take an account out of rotation')
+    .action(async (name: string) => reportChange(await ctx().accounts.setDisabled(name, true)));
+  accounts
+    .command('enable <name>')
+    .description('put an account back into rotation (also clears a stuck error)')
+    .action(async (name: string) => reportChange(await ctx().accounts.setDisabled(name, false)));
+  accounts
+    .command('priority <name> [n]')
+    .description('set rotation priority (lower = used first)')
+    .option('--first', 'ahead of every other account')
+    .option('--last', 'behind every other account')
+    .action(async (name: string, n: string | undefined, opts: { first?: boolean; last?: boolean }) => {
+      const value = parsePriority(n, opts);
+      reportChange(await ctx().accounts.setPriority(name, value));
+    });
+  accounts
+    .command('remove <name>')
+    .description('remove an account and its tokens from the pool')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (name: string, opts: { yes?: boolean }) => {
+      const app = ctx();
+      const account = app.accounts.find(name);
+      if (!opts.yes && !(await confirm(`Remove "${account.name}" and its tokens from the pool?`))) {
+        process.stdout.write('cancelled\n');
+        return;
+      }
+      reportChange(await app.accounts.remove(account.name));
+    });
+  accounts
+    .command('import')
+    .description("copy Claude Code's own login into the pool (disabled by default)")
+    .action(async () => reportChange(await ctx().accounts.importClaudeCodeLogin()));
 
   program
     .command('status')

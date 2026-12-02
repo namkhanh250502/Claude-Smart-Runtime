@@ -12,6 +12,7 @@ import {
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { toAccountInfos, type AccountInfo } from '../accounts/metadata.js';
 import { DependencyMissingError, ProxyUnavailableError } from '../errors.js';
 import type { Logger } from '../logging/logger.js';
 import { silentLogger } from '../logging/logger.js';
@@ -207,6 +208,54 @@ export class TeamClaudeAdapter {
     const port = parsed.success ? (parsed.data.proxy?.port ?? TEAMCLAUDE_DEFAULT_PORT) : this.opts.port;
     const accountCount = parsed.success ? (parsed.data.accounts?.length ?? 0) : 0;
     return { exists: true, port, accountCount, mode };
+  }
+
+  /**
+   * Account rows from TeamClaude's config, reduced to non-secret metadata
+   * (see toAccountInfos). Reads the file directly: `teamclaude accounts`
+   * would refresh tokens and call Anthropic's profile endpoint.
+   */
+  readAccounts(): AccountInfo[] {
+    if (!existsSync(this.configPath)) return [];
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(this.configPath, 'utf8'));
+    } catch {
+      throw new ProxyUnavailableError(`TeamClaude config at ${this.configPath} is not valid JSON`);
+    }
+    const rows = (raw as { accounts?: unknown } | null)?.accounts;
+    return toAccountInfos(Array.isArray(rows) ? rows : []);
+  }
+
+  /**
+   * Run a TeamClaude CLI command against CSR's config. `interactive` hands the
+   * terminal over (browser login); otherwise output is captured and redacted.
+   */
+  async runCli(
+    args: string[],
+    opts: { interactive?: boolean; timeoutMs?: number } = {},
+  ): Promise<{ code: number; output: string }> {
+    if (!existsSync(this.entryPath)) {
+      throw new DependencyMissingError(
+        `TeamClaude ${this.opts.version} is not installed under ${this.opts.paths.vendorDir}`,
+        'Run `csr proxy install`.',
+      );
+    }
+    mkdirSync(dirname(this.configPath), { recursive: true, mode: 0o700 });
+    this.log.info({ command: args[0] }, 'teamclaude cli');
+    const child = spawn(this.opts.nodeBin ?? process.execPath, [this.entryPath, ...args], {
+      env: this.teamclaudeEnv(),
+      stdio: opts.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+    });
+    let output = '';
+    child.stdout?.on('data', (d: Buffer) => (output += d.toString()));
+    child.stderr?.on('data', (d: Buffer) => (output += d.toString()));
+    const timer = opts.timeoutMs ? setTimeout(() => child.kill('SIGTERM'), opts.timeoutMs) : undefined;
+    const code = await new Promise<number>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (c, signal) => resolve(c ?? (signal ? 128 : 1)));
+    }).finally(() => clearTimeout(timer));
+    return { code, output: redactString(output.trim()) };
   }
 
   baseUrl(port: number): string {

@@ -30,7 +30,19 @@ pnpm install && pnpm build
 csr proxy install       # cài TeamClaude vào ~/.csr/vendor
 ```
 
-> Lệnh thêm tài khoản `csr accounts add` sẽ có ở Phase 2.
+Thêm tài khoản vào pool (mỗi tài khoản đăng nhập trên trình duyệt):
+
+```bash
+csr accounts add                 # đăng nhập một tài khoản Claude (Pro/Max/Team)
+csr accounts add --paste         # dán mã đăng nhập thay vì để trình duyệt tự gọi lại
+csr accounts                     # danh sách tài khoản, trạng thái, quota 5h/7d
+csr accounts relogin <tên>       # đăng nhập lại khi token hết hạn
+csr accounts disable|enable <tên>
+csr accounts priority <tên> <n>  # số nhỏ được dùng trước (hoặc --first / --last)
+csr accounts remove <tên>        # xoá tài khoản và token khỏi pool
+```
+
+Trước mỗi thay đổi, `csr` lưu danh sách tài khoản (không có token) vào `~/.csr/backups`. Lệnh `csr accounts import` (lấy login của Claude Code) bị chặn: nó dùng chung refresh token với Claude Code, và khi một bên làm mới token thì bên kia bị đăng xuất.
 
 ## Cách hoạt động
 

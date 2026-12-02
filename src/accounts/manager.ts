@@ -1,7 +1,14 @@
-import type { TeamClaudeAdapter, ClientMode } from '../adapters/teamclaude.js';
-import { ProxyUnavailableError } from '../errors.js';
+import type { TeamClaudeAdapter, ClientMode, TeamClaudeAccountStatus } from '../adapters/teamclaude.js';
+import { CsrError, ProxyUnavailableError } from '../errors.js';
 import type { Logger } from '../logging/logger.js';
 import { silentLogger } from '../logging/logger.js';
+import {
+  enforcePermissions,
+  snapshotAccounts,
+  type AccountInfo,
+  type PermissionFix,
+  type Snapshot,
+} from './metadata.js';
 
 export interface ProxyEndpoint {
   baseUrl: string;
@@ -19,11 +26,37 @@ export interface AccountManagerDeps {
   configuredPort: number;
   clientMode: ClientMode;
   logger?: Logger;
+  /** Where metadata snapshots go before an account change (~/.csr/backups). */
+  backupsDir?: string;
+  /** accounts.allowImport: `teamclaude import` shares Claude Code's own login (RESEARCH R2). */
+  allowImport?: boolean;
+}
+
+/** An account as `csr accounts` shows it: config metadata plus the live proxy view when it runs. */
+export interface AccountRow extends AccountInfo {
+  live?: Pick<TeamClaudeAccountStatus, 'status' | 'errorReason' | 'unavailable' | 'sessions' | 'quota'>;
+}
+
+export interface AccountChange {
+  output: string;
+  snapshot?: Snapshot;
+  permissionFixes: PermissionFix[];
+  before: AccountInfo[];
+  after: AccountInfo[];
+}
+
+export class AccountOperationError extends CsrError {
+  constructor(message: string, hint?: string) {
+    super(message, 'ACCOUNT_OPERATION_FAILED', 5, hint);
+    this.name = 'AccountOperationError';
+  }
 }
 
 /**
- * Account Manager (Phase 1 scope): proxy lifecycle. Account add/list/priority
- * arrive in Phase 2 and are thin wrappers over TeamClaude's CLI.
+ * Account Manager: proxy lifecycle and the account pool. Account changes are
+ * thin wrappers over TeamClaude's CLI, which edits its config under its own
+ * lock; CSR only reads non-secret metadata, snapshots it first and checks file
+ * permissions after.
  */
 export class AccountManager {
   private readonly log: Logger;
@@ -56,7 +89,7 @@ export class AccountManager {
       if (!summary.exists || summary.accountCount === 0) {
         throw new ProxyUnavailableError(
           `No accounts configured for TeamClaude (${adapter.configPath})`,
-          'Add an account first: `csr accounts add` (Phase 2). The proxy refuses to start with an empty pool.',
+          'Add an account first: `csr accounts add`. The proxy refuses to start with an empty pool.',
         );
       }
       if (summary.mode !== undefined && (summary.mode & 0o077) !== 0) {
@@ -78,5 +111,116 @@ export class AccountManager {
       started,
       ...(version ? { version } : {}),
     };
+  }
+
+  /** Accounts in the pool, with live status and quota when the proxy is running. */
+  async list(): Promise<AccountRow[]> {
+    const { adapter } = this.deps;
+    const rows: AccountRow[] = adapter.readAccounts();
+    const port = this.resolvePort();
+    if (rows.length === 0 || !(await adapter.health(port)).ok) return rows;
+    const status = await adapter.status(port).catch(() => null);
+    for (const row of rows) {
+      const live = status?.accounts.find((a) => a.name === row.name);
+      if (live) {
+        row.live = {
+          ...(live.status !== undefined ? { status: live.status } : {}),
+          ...(live.errorReason != null ? { errorReason: live.errorReason } : {}),
+          ...(live.unavailable != null ? { unavailable: live.unavailable } : {}),
+          ...(live.sessions !== undefined ? { sessions: live.sessions } : {}),
+          ...(live.quota !== undefined ? { quota: live.quota } : {}),
+        };
+      }
+    }
+    return rows;
+  }
+
+  /** Find one account by name or accountUuid (exact, case-insensitive name). */
+  find(query: string): AccountInfo {
+    const accounts = this.deps.adapter.readAccounts();
+    const q = query.toLowerCase();
+    const matches = accounts.filter((a) => a.name.toLowerCase() === q || a.accountUuid === query);
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length === 0) {
+      throw new AccountOperationError(
+        `No account named "${query}"`,
+        accounts.length
+          ? `Known accounts: ${accounts.map((a) => a.name).join(', ')}`
+          : 'The pool is empty: `csr accounts add`.',
+      );
+    }
+    throw new AccountOperationError(`"${query}" matches ${matches.length} accounts; use its full name.`);
+  }
+
+  /** Sign a new Claude subscription account in through the browser (or by pasting a code). */
+  async add(opts: { name?: string; paste?: boolean } = {}): Promise<AccountChange> {
+    const args = ['login', opts.paste ? '--token' : '--oauth'];
+    if (opts.name) args.push('--name', opts.name);
+    return this.change(`add`, args, { interactive: true });
+  }
+
+  /** Sign an existing account in again (expired or revoked refresh token). */
+  async relogin(name: string, opts: { paste?: boolean } = {}): Promise<AccountChange> {
+    const account = this.find(name);
+    return this.change(
+      `relogin-${account.name}`,
+      ['login', opts.paste ? '--token' : '--oauth', '--name', account.name],
+      { interactive: true },
+    );
+  }
+
+  async setDisabled(name: string, disabled: boolean): Promise<AccountChange> {
+    const account = this.find(name);
+    const verb = disabled ? 'disable' : 'enable';
+    return this.change(`${verb}-${account.name}`, [verb, account.name]);
+  }
+
+  async setPriority(name: string, priority: number | 'first' | 'last'): Promise<AccountChange> {
+    const account = this.find(name);
+    const arg = typeof priority === 'number' ? String(priority) : `--${priority}`;
+    return this.change(`priority-${account.name}`, ['priority', account.name, arg]);
+  }
+
+  async remove(name: string): Promise<AccountChange> {
+    const account = this.find(name);
+    return this.change(`remove-${account.name}`, ['remove', account.name]);
+  }
+
+  /** `teamclaude import` copies Claude Code's own login; refused unless accounts.allowImport. */
+  async importClaudeCodeLogin(): Promise<AccountChange> {
+    if (!this.deps.allowImport) {
+      throw new AccountOperationError(
+        "Importing Claude Code's own login is disabled.",
+        'It would share one refresh token between Claude Code and the proxy; when either renews it the other is ' +
+          'signed out. Use `csr accounts add` to sign the account in separately. ' +
+          '(Override at your own risk: accounts.allowImport: true.)',
+      );
+    }
+    return this.change('import', ['import']);
+  }
+
+  private async change(
+    action: string,
+    args: string[],
+    opts: { interactive?: boolean } = {},
+  ): Promise<AccountChange> {
+    const { adapter, backupsDir } = this.deps;
+    const before = adapter.readAccounts();
+    const snapshot = backupsDir && before.length ? snapshotAccounts(backupsDir, action, before) : undefined;
+    this.log.info({ action, accounts: before.length, snapshot: snapshot?.path }, 'account change');
+    const res = await adapter.runCli(args, {
+      interactive: opts.interactive ?? false,
+      ...(opts.interactive ? {} : { timeoutMs: 30_000 }),
+    });
+    const permissionFixes = enforcePermissions(adapter.configPath);
+    const after = adapter.readAccounts();
+    this.log.info({ action, code: res.code, accounts: after.length }, 'account change done');
+    if (res.code !== 0) {
+      throw new AccountOperationError(
+        `teamclaude ${args[0]} failed (exit ${res.code})${res.output ? `:\n${res.output}` : ''}`,
+        snapshot ? `Metadata before the change: ${snapshot.path}` : undefined,
+      );
+    }
+    return { output: res.output, permissionFixes, before, after, ...(snapshot ? { snapshot } : {}) };
   }
 }

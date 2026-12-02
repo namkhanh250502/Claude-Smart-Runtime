@@ -20,7 +20,7 @@ Các bước có ⚠️ **cần xác nhận của người dùng trước khi l�
 ## Phase 2 — Quản lý nhiều OAuth accounts (≈1.5 ngày) ⚠️
 - `csr accounts list|add|disable|enable|priority|relogin` bọc TeamClaude; `add` = `teamclaude login` tương tác; chặn `import`.
 - Backup trước thao tác: snapshot metadata (không chứa token) + kiểm tra quyền 0600.
-- **DoD**: thêm ≥2 account thật (người dùng tự login trên trình duyệt), `csr accounts` hiển thị đúng trạng thái; login gốc của Claude Code vẫn hoạt động (`claude` thường chạy được).
+- **DoD**: thêm ≥2 account thật (người dùng tự login trên trình duyệt), `csr accounts` hiển thị đúng trạng thái; login gốc của Claude Code vẫn hoạt động (`claude` thường chạy được). Phần tự động ✅ 2026-12-02; kiểm chứng với account thật ⏳ chờ người dùng đăng nhập.
 
 ## Phase 3 — Automatic rotation + Quota (≈1.5 ngày)
 - Cấu hình `switchThreshold`, `holdSeconds`, `distributeSessions`, `persistSessionAffinity` qua `accounts.yaml` → adapter ghi config TeamClaude (⚠️ ghi vào file config TeamClaude: backup trước, dùng lệnh CLI của TeamClaude thay vì sửa file khi có thể).

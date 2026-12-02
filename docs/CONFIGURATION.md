@@ -2,6 +2,8 @@
 
 File YAML trong `~/.csr/config/` (global) và `.csr/` gần nhất tính từ thư mục hiện tại (project; không tính `~/.csr` chính nó). Mỗi file là một section: `runtime.yaml`, `accounts.yaml`, `models.yaml`, `routing.yaml`, `context.yaml`. Thư mục gốc đổi được bằng `CSR_HOME`.
 
+> **Bảo mật:** config project (`.csr/` trong repo) **không được** đặt `runtime.claudeBin`, `runtime.teamclaude.*` và `accounts.allowImport`; nếu có, `csr` bỏ qua và in cảnh báo. Lý do: một repo clone về có thể chọn chương trình `csr` sẽ chạy, hoặc nơi ghi token OAuth. Các khoá này chỉ đặt được ở `~/.csr/config`, biến môi trường `CSR_*` hoặc tham số CLI. `runtime.teamclaude.configPath` phải là đường dẫn tuyệt đối hoặc bắt đầu bằng `~/`.
+
 **Thứ tự ưu tiên**: default < global < project < biến môi trường `CSR_*` < cờ CLI. Object được merge sâu; mảng và giá trị đơn bị thay thế.
 **Validation**: zod, *strict* — key không tồn tại (gõ sai) là **lỗi**, kèm tên key và file. `schemaVersion` khác `1` bị từ chối.
 **Không chứa secret**: token account do TeamClaude giữ trong `runtime.teamclaude.configPath`.
@@ -21,7 +23,7 @@ Kiểm tra: `csr config print`, `csr config explain runtime.clientMode`, `csr co
 | `teamclaude.configPath` | string · `~/.csr/teamclaude/teamclaude.json` | File config (chứa token, 0600) TeamClaude dùng. Env: `CSR_TEAMCLAUDE_CONFIG` |
 | `teamclaude.startTimeoutMs` | int · `15000` | Thời gian chờ proxy sẵn sàng |
 
-## accounts.yaml (áp dụng từ Phase 2–3)
+## accounts.yaml (`allowImport` từ Phase 2; các khóa còn lại từ Phase 3)
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
 | `switchThreshold` | `0.98` | Mức dùng (0–1) để TeamClaude rời account |

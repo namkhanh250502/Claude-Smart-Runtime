@@ -31,7 +31,12 @@ export const runtimeSchema = z
         /** Port the proxy listens on (written into a new TeamClaude config; read from an existing one). */
         port: z.number().int().min(1024).max(65535).default(3456),
         /** TeamClaude config file. Default keeps CSR's pool apart from any standalone teamclaude install. */
-        configPath: z.string().default('~/.csr/teamclaude/teamclaude.json'),
+        configPath: z
+          .string()
+          .refine((p) => p.startsWith('/') || p.startsWith('~/'), {
+            message: 'must be an absolute path or start with ~/ (it holds OAuth tokens)',
+          })
+          .default('~/.csr/teamclaude/teamclaude.json'),
         /** Milliseconds to wait for a started proxy to answer its status endpoint. */
         startTimeoutMs: z.number().int().positive().default(15_000),
       })

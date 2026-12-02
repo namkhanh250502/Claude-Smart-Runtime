@@ -61,7 +61,7 @@ export interface ResolvedConfig {
 ### 3.2 Account Manager 🟦+🟩 (adapter TeamClaude)
 - **Trách nhiệm**: vòng đời proxy (start/stop/health), liệt kê account, thêm account (**gọi `teamclaude login` tương tác**), disable/enable/priority, pin session. **Không** đọc/ghi token trực tiếp.
 - **Phụ thuộc**: `TeamClaudeAdapter` (spawn CLI có phiên bản đã pin + HTTP control API `127.0.0.1:<port>`).
-- **Luồng thêm account**: `csr accounts add` → xác nhận người dùng → `teamclaude login` (stdio inherit) → refresh danh sách. `import` bị chặn trừ khi `--i-understand-shared-login`.
+- **Luồng thêm account**: `csr accounts add` → snapshot metadata (không token) vào `~/.csr/backups` → `teamclaude login --oauth` (stdio inherit, người dùng đăng nhập trên trình duyệt) → siết quyền 0700/0600 → đọc lại danh sách. `import` bị chặn trừ khi `accounts.allowImport: true`.
 - **Lỗi**: proxy không lên trong `startTimeoutMs` ⇒ `ProxyUnavailableError`; account `error` ⇒ hiển thị lệnh `csr accounts relogin <name>`.
 - **Bảo mật**: redact mọi chuỗi khớp `sk-ant-[a-z0-9]+-…` trong log; không bao giờ log body config TeamClaude.
 - **Test**: unit với fake adapter; contract test với TeamClaude thật trên **config dir tạm** (`XDG_CONFIG_HOME=tmp`) + upstream mock.
@@ -180,7 +180,7 @@ Thiết kế subcommand (khả thi hơn flag kiểu `--status` vì flag lạ s�
 | `csr [prompt] [-m model] [-- <args claude>]` | Chạy Claude Code qua runtime |
 | `csr resume [id] [--last]` | Resume session (cùng session ID) |
 | `csr status` | Proxy, account hiện tại, quota, session đang chạy |
-| `csr accounts [list|add|disable|enable|priority|relogin]` | Quản lý account (bọc TeamClaude) |
+| `csr accounts [list|add|relogin|disable|enable|priority|remove]` | Quản lý account (bọc TeamClaude) |
 | `csr quota` | Quota 5h/7d/per-model mọi account |
 | `csr usage [--session id] [--since 7d]` | Thống kê token/model/account |
 | `csr route "<prompt>"` | Dry-run Model Router, in Classification |

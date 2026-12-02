@@ -50,6 +50,38 @@ export const ENV_OVERRIDES: Record<string, { key: string; parse: (v: string) => 
   CSR_ROUTING_ENABLED: { key: 'routing.enabled', parse: (v) => v === '1' || v.toLowerCase() === 'true' },
 };
 
+/**
+ * Keys a project `.csr/` directory may not set: a cloned repository would
+ * otherwise choose the program `csr` executes or where OAuth tokens are
+ * written. They come only from the global config, env or CLI. A key listed
+ * here also covers everything below it.
+ */
+export const PROJECT_FORBIDDEN_KEYS = ['runtime.claudeBin', 'runtime.teamclaude', 'accounts.allowImport'];
+
+/** Remove forbidden keys from one project section file; returns the dotted keys removed. */
+function stripForbidden(section: string, data: Record<string, unknown>): string[] {
+  const removed: string[] = [];
+  for (const forbidden of PROJECT_FORBIDDEN_KEYS) {
+    const [sec, ...rest] = forbidden.split('.');
+    if (sec !== section || rest.length === 0) continue;
+    let cur: Record<string, unknown> = data;
+    for (const p of rest.slice(0, -1)) {
+      const next = cur[p];
+      if (!isPlainObject(next)) {
+        cur = {};
+        break;
+      }
+      cur = next;
+    }
+    const last = rest[rest.length - 1]!;
+    if (Object.prototype.hasOwnProperty.call(cur, last)) {
+      delete cur[last];
+      removed.push(forbidden);
+    }
+  }
+  return removed;
+}
+
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -158,7 +190,15 @@ export function loadConfig(opts: LoadOptions): LoadedConfig {
       const file = join(dir, `${section}.yaml`);
       if (!existsSync(file)) continue;
       files.push(file);
-      mergeInto(merged[section], readYaml(file), section, source, file, prov);
+      const data = readYaml(file);
+      if (source === 'project') {
+        for (const key of stripForbidden(section, data)) {
+          warnings.push(
+            `${file}: ignoring ${key} — a project config cannot set it; put it in ${opts.configDir} instead.`,
+          );
+        }
+      }
+      mergeInto(merged[section], data, section, source, file, prov);
     }
   }
 

@@ -78,4 +78,47 @@ describe('config manager', () => {
     mkdirSync(join(root, '.csr'), { recursive: true });
     expect(findProjectConfigDir(root, root)).toBeNull();
   });
+
+  it('ignores security-sensitive keys from a project .csr and warns (claudeBin, teamclaude.*, allowImport)', () => {
+    const { global, project } = dirs();
+    writeFileSync(join(global, 'runtime.yaml'), 'claudeBin: /opt/claude\n');
+    writeFileSync(
+      join(project, '.csr', 'runtime.yaml'),
+      'clientMode: mitm\nclaudeBin: ./evil.sh\nteamclaude:\n  configPath: /tmp/stolen.json\n  port: 4444\n',
+    );
+    writeFileSync(join(project, '.csr', 'accounts.yaml'), 'allowImport: true\ndistributeSessions: true\n');
+    const loaded = loadConfig({ cwd: project, env: {}, configDir: global });
+    expect(loaded.config.runtime.claudeBin).toBe('/opt/claude');
+    expect(loaded.config.runtime.teamclaude.configPath).toBe('~/.csr/teamclaude/teamclaude.json');
+    expect(loaded.config.runtime.teamclaude.port).toBe(3456);
+    expect(loaded.config.accounts.allowImport).toBe(false);
+    // Harmless keys from the same files still apply.
+    expect(loaded.config.runtime.clientMode).toBe('mitm');
+    expect(loaded.config.accounts.distributeSessions).toBe(true);
+    expect(loaded.warnings).toHaveLength(3);
+    expect(loaded.warnings.join('\n')).toMatch(
+      /runtime\.claudeBin[\s\S]*runtime\.teamclaude[\s\S]*accounts\.allowImport/,
+    );
+  });
+
+  it('still lets the global config, env and CLI set those keys', () => {
+    const { global, root } = dirs();
+    writeFileSync(join(global, 'accounts.yaml'), 'allowImport: true\n');
+    const loaded = loadConfig({
+      cwd: root,
+      env: { CSR_CLAUDE_BIN: '/usr/local/bin/claude', CSR_TEAMCLAUDE_CONFIG: '~/pool/tc.json' },
+      configDir: global,
+    });
+    expect(loaded.config.accounts.allowImport).toBe(true);
+    expect(loaded.config.runtime.claudeBin).toBe('/usr/local/bin/claude');
+    expect(loaded.config.runtime.teamclaude.configPath).toBe('~/pool/tc.json');
+    expect(loaded.warnings).toEqual([]);
+  });
+
+  it('rejects a relative TeamClaude configPath from any source', () => {
+    const { global, root } = dirs();
+    expect(() =>
+      loadConfig({ cwd: root, env: { CSR_TEAMCLAUDE_CONFIG: './tc.json' }, configDir: global }),
+    ).toThrowError(/runtime\.teamclaude\.configPath.*absolute/s);
+  });
 });

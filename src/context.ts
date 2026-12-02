@@ -33,6 +33,8 @@ export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv }
     configuredPort: tc.port,
     clientMode: loaded.config.runtime.clientMode,
     logger,
+    backupsDir: paths.backupsDir,
+    allowImport: loaded.config.accounts.allowImport,
   });
   return { paths, loaded, logger, adapter, accounts };
 }
