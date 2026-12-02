@@ -1,0 +1,14 @@
+node_modules/
+dist/
+coverage/
+*.log
+*.db
+*.db-*
+.env
+.env.*
+# Never commit credentials or proxy state
+teamclaude*.json
+*.pem
+*.key
+.csr/
+.DS_Store

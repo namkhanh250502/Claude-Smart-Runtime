@@ -1,0 +1,38 @@
+import { TeamClaudeAdapter } from './adapters/teamclaude.js';
+import { AccountManager } from './accounts/manager.js';
+import { loadConfig, type LoadedConfig } from './config/manager.js';
+import { createLogger, type Logger } from './logging/logger.js';
+import { resolveCsrPaths, type CsrPaths } from './paths.js';
+
+/** Wires the modules together for one CLI invocation. */
+export interface AppContext {
+  paths: CsrPaths;
+  loaded: LoadedConfig;
+  logger: Logger;
+  adapter: TeamClaudeAdapter;
+  accounts: AccountManager;
+}
+
+export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): AppContext {
+  const env = opts.env ?? process.env;
+  const paths = resolveCsrPaths(env);
+  const loaded = loadConfig({ cwd: opts.cwd ?? process.cwd(), env, configDir: paths.configDir });
+  const logger = createLogger({ logsDir: paths.logsDir });
+  const tc = loaded.config.runtime.teamclaude;
+  const adapter = new TeamClaudeAdapter({
+    paths,
+    version: tc.version,
+    configPath: tc.configPath,
+    port: tc.port,
+    startTimeoutMs: tc.startTimeoutMs,
+    logger,
+    baseEnv: env,
+  });
+  const accounts = new AccountManager({
+    adapter,
+    configuredPort: tc.port,
+    clientMode: loaded.config.runtime.clientMode,
+    logger,
+  });
+  return { paths, loaded, logger, adapter, accounts };
+}

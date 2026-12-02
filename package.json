@@ -1,0 +1,42 @@
+{
+  "name": "claude-smart-runtime",
+  "version": "0.1.0",
+  "description": "CLI runtime orchestrating Claude Code with multi-account (TeamClaude), model routing, context optimization and usage tracking",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "bin": {
+    "csr": "dist/cli.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/cli/bin.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "test": "vitest run --project unit",
+    "test:integration": "vitest run --project integration",
+    "test:all": "vitest run",
+    "check": "pnpm typecheck && pnpm lint && pnpm test:all"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "pino": "^10.4.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.7",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.1",
+    "tsup": "^9.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^5.1.2"
+  }
+}
