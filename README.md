@@ -53,6 +53,8 @@ csr accounts                     # danh sách tài khoản, trạng thái, quota
 csr accounts relogin <tên>       # đăng nhập lại khi token hết hạn
 csr accounts disable|enable <tên>
 csr accounts priority <tên> <n>  # số nhỏ được dùng trước (hoặc --first / --last)
+csr switch [<tên>]      # đổi tài khoản ngay (không tên: liệt kê); --session [id] chỉ ghim một session
+csr completion zsh      # gợi ý Tab: thêm eval "$(csr completion zsh)" vào ~/.zshrc
 csr accounts remove <tên>        # xoá tài khoản và token khỏi pool
 ```
 

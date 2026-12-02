@@ -33,12 +33,13 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 
 ```
 src/
-  cli/bin.ts, cli/program.ts   # Commander: csr [prompt], doctor, config, proxy, accounts, status
+  cli/bin.ts, cli/program.ts   # Commander: csr [prompt], doctor, config, proxy, accounts, switch, status
+  cli/completion.ts            # Tab zsh: `csr completion zsh` + `csr __complete` đi theo cây Commander
   context.ts                   # nối các module cho một lần gọi CLI (AppContext)
   config/schema.ts             # zod strict, 5 section: runtime/accounts/models/routing/context
   config/manager.ts            # gộp default < global (~/.csr/config) < project (.csr/) < env CSR_* < CLI
   adapters/teamclaude.ts       # install/start/stop/health/status/quota/clientEnv, readAccounts, runCli
-  accounts/manager.ts          # AccountManager: ensureProxy, list/add/relogin/disable/enable/priority/remove/import
+  accounts/manager.ts          # AccountManager: ensureProxy, list/add/relogin/disable/enable/priority/remove/import/switch
   accounts/metadata.ts         # allowlist metadata (không token), snapshot backup, siết quyền file
   accounts/format.ts           # bảng `csr accounts`, mô tả thay đổi
   accounts/settings.ts         # rotation settings: accounts.yaml ↔ TeamClaude (diff, startup-only keys)

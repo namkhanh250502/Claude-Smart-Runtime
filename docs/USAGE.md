@@ -26,6 +26,10 @@ Cài đặt: xem `INSTALL_MACOS.md`. Cấu hình: xem `CONFIGURATION.md`. Mọi 
 | `csr accounts relogin <tên>` | Đăng nhập lại khi token hết hạn |
 | `csr accounts disable\|enable <tên>` | Rút / đưa lại tài khoản vào rotation |
 | `csr accounts priority <tên> <n>` (`--first`/`--last`) | Số nhỏ được dùng trước |
+| `csr switch` | Liệt kê tài khoản, `*` là tài khoản proxy đang dùng |
+| `csr switch <tên>` | Chuyển ngay mọi session (trừ session đã ghim) sang tài khoản này; cần proxy đang chạy |
+| `csr switch <tên> --session [id]` | Chỉ ghim một session vào tài khoản này (id/tiền tố/tên trong `csr sessions`; bỏ trống = session đang chạy lệnh, vd. gõ `! csr switch <tên> --session` trong Claude Code) |
+| `csr switch --session [id] --clear` | Bỏ ghim, session theo rotation lại (`csr accounts switch …` là cùng lệnh) |
 | `csr accounts remove <tên>` | Xoá tài khoản và token khỏi pool |
 | `csr status [--json]` | Proxy, tài khoản đang dùng, thiết lập rotation, các lần đổi tài khoản gần đây |
 | `csr quota [--json]` | Quota 5h / 7d / 7d Sonnet và thời điểm reset từng tài khoản |
@@ -53,6 +57,9 @@ csr usage --since 24h --by model
 csr usage --session <id> --json
 ```
 Số liệu lấy từ `usage` mà API trả về (transcript của Claude Code, lịch sử của TeamClaude); thiếu dữ liệu hiện `—`. Chi phí chỉ là ước tính của chính Claude Code (khi bật `context.statusLine`).
+
+## Gợi ý bằng Tab
+`eval "$(csr completion zsh)"` trong `~/.zshrc` (chỉ zsh) — xem `INSTALL_MACOS.md`.
 
 ## Cấu hình và kiểm tra
 `csr config print [--json] | explain <key> | validate | path` · `csr doctor [--json]`

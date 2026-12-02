@@ -65,6 +65,12 @@ export interface AccountChange {
   after: AccountInfo[];
 }
 
+export interface SwitchResult {
+  output: string;
+  /** The account switched or pinned to (resolved name); absent for a listing or --clear. */
+  account?: string;
+}
+
 export class AccountOperationError extends CsrError {
   constructor(message: string, hint?: string) {
     super(message, 'ACCOUNT_OPERATION_FAILED', 5, hint);
@@ -268,6 +274,52 @@ export class AccountManager {
   async remove(name: string): Promise<AccountChange> {
     const account = this.find(name);
     return this.change(`remove-${account.name}`, ['remove', account.name]);
+  }
+
+  /**
+   * `teamclaude switch`: which account the running proxy sends traffic to. No
+   * account lists the pool with the current one marked; an account moves every
+   * session that is not pinned; with a Claude Code session id it pins (or, with
+   * `clear`, unpins) that one session only. The choice lives in the running
+   * proxy, not in its config, so no snapshot is taken.
+   */
+  async switchAccount(
+    opts: { name?: string; sessionId?: string; clear?: boolean } = {},
+  ): Promise<SwitchResult> {
+    const { adapter } = this.deps;
+    if (opts.clear && !opts.sessionId) {
+      throw new CsrError("--clear needs --session: it removes one session's pin.", 'BAD_ARGUMENT', 2);
+    }
+    if (opts.clear && opts.name) {
+      throw new CsrError('Give an account or --clear, not both.', 'BAD_ARGUMENT', 2);
+    }
+    const account = opts.name ? this.find(opts.name) : undefined;
+    const port = this.resolvePort();
+    if (!(await adapter.health(port)).ok) {
+      throw new AccountOperationError(
+        `The proxy is not running on 127.0.0.1:${port}; switching applies to a running proxy.`,
+        `Start it with \`${csrCommandName()} proxy start\` (or just run \`${csrCommandName()}\`).`,
+      );
+    }
+    const args = ['switch'];
+    if (opts.sessionId) {
+      args.push('--session', opts.sessionId);
+      if (opts.clear) args.push('--clear');
+      else if (account) args.push('--to', account.name);
+    } else if (account) {
+      args.push(account.name);
+    }
+    // TeamClaude reads $CLAUDE_CODE_SESSION_ID to print its own `teamclaude …` hints; csr passes ids explicitly.
+    const env = { ...process.env };
+    delete env.CLAUDE_CODE_SESSION_ID;
+    this.log.info({ action: 'switch', session: !!opts.sessionId, clear: !!opts.clear }, 'account switch');
+    const res = await adapter.runCli(args, { timeoutMs: 30_000, env });
+    if (res.code !== 0) {
+      throw new AccountOperationError(
+        `teamclaude switch failed (exit ${res.code})${res.output ? `:\n${res.output}` : ''}`,
+      );
+    }
+    return { output: res.output, ...(account ? { account: account.name } : {}) };
   }
 
   /** `teamclaude import` copies Claude Code's own login; refused unless accounts.allowImport. */

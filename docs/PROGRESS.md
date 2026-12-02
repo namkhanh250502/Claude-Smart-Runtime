@@ -391,3 +391,60 @@ csr: CSR_HOME is …, which holds your home folder or Claude Code's files: refus
 - TEST #17 với chế độ mặc định (MCP hoãn sau ToolSearch) chưa có e2e riêng; về nguyên tắc như nhau vì `claude` vẫn là cùng một process và MCP server không biết tới proxy.
 - `csr uninstall` không thu hồi token tài khoản ở phía Anthropic: `--purge` chỉ xoá bản lưu cục bộ.
 - Hướng dẫn IntelliJ dựa trên việc terminal của IDE dùng shell đăng nhập của người dùng; chưa thử trên một IDE thật trong phiên này.
+
+## Bổ sung sau Phase 8: `csr switch` (= `csr accounts switch`) ✅
+
+Lệnh có ở hai chỗ, cùng một cài đặt: `csr switch` và `csr accounts switch`. Bọc lệnh `teamclaude switch` (TeamClaude 1.1.32), không viết lại logic chọn tài khoản:
+
+| Lệnh csr | Lệnh TeamClaude |
+|---|---|
+| `csr switch` | `teamclaude switch` (liệt kê, `*` = hiện tại) |
+| `csr switch <tên>` | `teamclaude switch <tên>` (mọi session chưa ghim) |
+| `csr switch <tên> --session [ref]` | `teamclaude switch --session <id> --to <tên>` |
+| `csr switch --session [ref] --clear` | `teamclaude switch --session <id> --clear` |
+
+- Tên tài khoản đi qua `find()` (không phân biệt hoa thường, hoặc `accountUuid`); `ref` là id/tiền tố/tên session của csr (đổi thành Claude Code session id), một UUID Claude Code đầy đủ, hoặc bỏ trống = session đang chạy lệnh (`CLAUDE_CODE_SESSION_ID`, rồi `CSR_SESSION_ID`).
+- Lựa chọn nằm trong proxy đang chạy, không ghi config TeamClaude, nên không snapshot. Proxy không chạy ⇒ báo lỗi và gợi ý `csr proxy start` (không tự khởi động). Output đi qua `redactString`; `CLAUDE_CODE_SESSION_ID` bị bỏ khỏi env của lệnh TeamClaude để nó không tự chọn session.
+
+### Lệnh và kết quả
+```
+$ csr switch          (proxy thật, chỉ liệt kê)
+* khanhnn@comacpro.com
+  hoaitt@comacpro.com
+
+Switch with: csr switch <name>
+$ csr switch --clear  → csr: --clear needs --session.  (exit 2)
+```
+
+| Test | Loại | Kết quả |
+|---|---|---|
+| TeamClaude thật + upstream giả, 2 account: proxy tắt ⇒ lỗi; liệt kê `* acct-a`; `switch ACCT-B` ⇒ request tiếp theo dùng credential B, danh sách đánh dấu `acct-b`; ghim `s3` vào A ⇒ `s3` dùng A, `s4` vẫn B; `--clear` ⇒ `s3` về B; tên lạ ⇒ lỗi; output không có `sk-ant`/token | Integration | ✅ |
+| Ánh xạ tham số sang `teamclaude switch`; không truyền `CLAUDE_CODE_SESSION_ID`; từ chối `--clear` thiếu session, tên + `--clear`, tên lạ, proxy tắt mà không gọi TeamClaude; phân giải `--session` | Unit | ✅ |
+
+## Bổ sung: gợi ý Tab cho zsh ✅
+
+- `csr completion zsh` in script; người dùng tự thêm `eval "$(csr completion zsh)"` vào `~/.zshrc` (CSR không sửa file shell). Chỉ zsh (`completion bash` ⇒ exit 2).
+- Mỗi lần Tab, zsh gọi `csr __complete -- <các từ>` (xử lý trước Commander, không nạp cảnh báo, không khởi động proxy, lỗi ⇒ không gợi ý). Gợi ý đi theo chính cây lệnh Commander (lệnh/cờ ẩn bị bỏ), cộng giá trị động: tên tài khoản (metadata allowlist, không token), 30 session gần nhất (tiền tố 8 ký tự + tên), model (`haiku/sonnet/opus` + `models.aliases`), khoá config.
+
+### Lệnh và kết quả
+```
+$ csr __complete -- switch ''
+khanhnn@comacpro.com:priority 0
+hoaitt@comacpro.com:priority 0
+$ csr __complete -- switch --
+--session:only this Claude Code session (…)
+--clear:with --session: drop the pin, the session follows rotation again
+--help:display help for command
+```
+zsh thật (zpty, `ZDOTDIR` tạm với `compinit` + `eval "$(csr completion zsh)"`), nhấn Tab:
+```
+csr acc<Tab>          → csr accounts
+csr accounts dis<Tab> → csr accounts disable
+csr switch hoa<Tab>   → csr switch hoaitt@comacpro.com
+csr switch --se<Tab>  → csr switch --session
+```
+
+| Test | Loại | Kết quả |
+|---|---|---|
+| Lệnh/lệnh con từ cây Commander, không có lệnh ẩn; tên tài khoản, session, model, khoá config đúng vị trí; cờ theo lệnh đang gõ; không gợi ý sau `--`; giá trị tuỳ chọn không nuốt cờ kế tiếp; provider lỗi ⇒ rỗng; định dạng `_describe` (escape `:`); script zsh | Unit | ✅ |
+

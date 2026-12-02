@@ -7,7 +7,8 @@ import type { AccountChange } from '../accounts/manager.js';
 import { createAppContext, type AppContext } from '../context.js';
 import { explainKey } from '../config/manager.js';
 import { formatChecks, runDoctor } from '../doctor/doctor.js';
-import { CsrError, ProxyUnavailableError } from '../errors.js';
+import { CsrError, csrCommandName, ProxyUnavailableError } from '../errors.js';
+import { complete, formatCandidates, zshScript, type Providers } from './completion.js';
 import { redactString } from '../logging/redact.js';
 import { formatSettingValue } from '../accounts/settings.js';
 import { formatQuotaTable, quotaRows, quotaSchema } from '../quota/quota.js';
@@ -123,6 +124,75 @@ function formatSwitch(e: SwitchEvent): string {
     .filter(Boolean)
     .join(', ');
   return `${when}  ${e.from ?? '—'} → ${e.to ?? '—'}${why ? `  (${e.from}: ${why})` : ''}`;
+}
+
+/**
+ * The Claude Code session id `csr accounts switch --session` acts on. A
+ * reference names a csr session (id, prefix or name) or is a Claude Code
+ * session id itself; no reference means the session this command runs in.
+ */
+export function resolveSwitchSession(
+  ref: string | true,
+  registry: () => Pick<SessionRegistry, 'find' | 'get'>,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (ref === true) {
+    if (env.CLAUDE_CODE_SESSION_ID) return env.CLAUDE_CODE_SESSION_ID;
+    const own = env.CSR_SESSION_ID ? registry().get(env.CSR_SESSION_ID) : null;
+    if (own) return own.claudeSessionId;
+    throw new CsrError(
+      'No session given, and this is not running inside a Claude Code session.',
+      'BAD_ARGUMENT',
+      2,
+      'Pass one: --session <id> (see `csr sessions`).',
+    );
+  }
+  try {
+    return registry().find(ref).claudeSessionId;
+  } catch (err) {
+    // A full Claude Code session id csr never launched (e.g. `claude` pointed at the proxy by hand).
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)) return ref;
+    throw err;
+  }
+}
+
+/** `csr switch` and `csr switch`: the same command in two places. */
+function addSwitchCommand(cmd: Command): void {
+  cmd
+    .description('send traffic to one account now (no name: list, current one marked)')
+    .option(
+      '--session [ref]',
+      'only this Claude Code session (csr session id, prefix or name; default: the current one)',
+    )
+    .option('--clear', 'with --session: drop the pin, the session follows rotation again')
+    .action(async (name: string | undefined, opts: { session?: string | true; clear?: boolean }) => {
+      if (opts.clear && opts.session === undefined) {
+        throw new CsrError('--clear needs --session.', 'BAD_ARGUMENT', 2);
+      }
+      const app = ctx();
+      const sessionId =
+        opts.session === undefined
+          ? undefined
+          : resolveSwitchSession(opts.session, () => new SessionRegistry(app.db()));
+      const res = await app.accounts.switchAccount({
+        ...(name ? { name } : {}),
+        ...(sessionId ? { sessionId } : {}),
+        ...(opts.clear ? { clear: true } : {}),
+      });
+      printWarnings(app.accounts.warnings);
+      const csr = csrCommandName();
+      const out = res.output.replace(
+        /Switch with: teamclaude switch <name>/,
+        `Switch with: ${csr} switch <name>`,
+      );
+      if (out) process.stdout.write(`${out}\n`);
+      if (res.account && !sessionId) {
+        process.stdout.write(
+          `csr: this moved every session that is not pinned. ` +
+            `To move only one: ${csr} switch ${res.account} --session <id>\n`,
+        );
+      }
+    });
 }
 
 function reportChange(change: AccountChange): void {
@@ -694,10 +764,23 @@ export function buildProgram(passthrough: string[]): Command {
       }
       reportChange(await app.accounts.remove(account.name));
     });
+  addSwitchCommand(accounts.command('switch [name]'));
   accounts
     .command('import')
     .description("copy Claude Code's own login into the pool (disabled by default)")
     .action(async () => reportChange(await ctx().accounts.importClaudeCodeLogin()));
+
+  addSwitchCommand(program.command('switch [name]'));
+
+  program
+    .command('completion <shell>')
+    .description('print the Tab completion script (zsh): add `eval "$(csr completion zsh)"` to ~/.zshrc')
+    .action((shell: string) => {
+      if (shell !== 'zsh') {
+        throw new CsrError(`Completion is available for zsh only (got "${shell}").`, 'BAD_ARGUMENT', 2);
+      }
+      process.stdout.write(zshScript());
+    });
 
   program
     .command('resume [session]')
@@ -952,7 +1035,50 @@ export function buildProgram(passthrough: string[]): Command {
   return program;
 }
 
+/** Dynamic values for Tab completion: metadata only (never tokens), and quiet: no warnings, no proxy start. */
+export function completionProviders(): Providers {
+  let app: AppContext | undefined;
+  const context = () => (app ??= createAppContext());
+  return {
+    account: () =>
+      context()
+        .adapter.readAccounts()
+        .map((a) => ({
+          value: a.name,
+          description: [a.tier, a.disabled ? 'disabled' : '', `priority ${a.priority}`]
+            .filter(Boolean)
+            .join(' · '),
+        })),
+    session: () => {
+      const c = context();
+      if (!existsSync(c.paths.dbPath)) return [];
+      return new SessionRegistry(c.db()).list({ limit: 30 }).flatMap((s) => {
+        const description = `${s.status} · ${s.cwd}${s.name ? ` · ${s.name}` : ''}`;
+        return [
+          { value: s.csrId.slice(0, 8), description },
+          ...(s.name ? [{ value: s.name, description: `${s.status} · ${s.cwd}` }] : []),
+        ];
+      });
+    },
+    model: () => {
+      const aliases = Object.keys(context().loaded.config.models.aliases);
+      return [...new Set(['haiku', 'sonnet', 'opus', ...aliases])].map((value) => ({ value }));
+    },
+    configKey: () => [...context().loaded.provenance.keys()].sort().map((value) => ({ value })),
+  };
+}
+
 export async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
+  if (argv[0] === '__complete') {
+    // Words after `csr`, as the shell split them; the last is the one being completed.
+    const words = argv[1] === '--' ? argv.slice(2) : argv.slice(1);
+    try {
+      process.stdout.write(formatCandidates(complete(buildProgram([]), words, completionProviders())));
+    } catch {
+      // Completion never breaks the shell.
+    }
+    return;
+  }
   const { csr, claude } = splitArgv(argv);
   const program = buildProgram(claude);
   try {

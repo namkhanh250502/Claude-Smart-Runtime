@@ -331,7 +331,7 @@ export class TeamClaudeAdapter {
    */
   async runCli(
     args: string[],
-    opts: { interactive?: boolean; timeoutMs?: number } = {},
+    opts: { interactive?: boolean; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {},
   ): Promise<{ code: number; output: string }> {
     if (!existsSync(this.entryPath)) {
       throw new DependencyMissingError(
@@ -342,7 +342,7 @@ export class TeamClaudeAdapter {
     mkdirSync(dirname(this.configPath), { recursive: true, mode: 0o700 });
     this.log.info({ command: args[0] }, 'teamclaude cli');
     const child = spawn(this.opts.nodeBin ?? process.execPath, [this.entryPath, ...args], {
-      env: this.teamclaudeEnv(),
+      env: this.teamclaudeEnv(opts.env),
       stdio: opts.interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
     });
     let output = '';

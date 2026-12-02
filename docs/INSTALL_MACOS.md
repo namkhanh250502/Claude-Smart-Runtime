@@ -37,6 +37,13 @@ csr                               # Claude Code qua pool
 ```
 Lần chạy đầu chưa có tài khoản nào, `csr` hỏi: thêm tài khoản ngay, chạy `claude` trực tiếp lần này, hoặc thoát.
 
+## Gợi ý bằng Tab (zsh, tuỳ chọn)
+Thêm một dòng vào `~/.zshrc` (CSR không tự sửa file này), rồi mở terminal mới:
+```bash
+eval "$(csr completion zsh)"
+```
+Tab gợi ý lệnh, lệnh con, cờ, **tên tài khoản** (`csr switch <Tab>`, `csr accounts disable <Tab>`…), **session** (`csr resume <Tab>`, `--session <Tab>`), model (`-m <Tab>`) và khoá config (`csr config explain <Tab>`). Tên tài khoản lấy từ metadata (không đọc token); mỗi lần Tab gọi `csr __complete`, không khởi động proxy. Chỉ hỗ trợ zsh.
+
 ## Terminal của IntelliJ / JetBrains
 Terminal tích hợp của IntelliJ chạy shell đăng nhập của bạn (zsh) nên đọc `~/.zshrc` như Terminal.app: nếu `csr` chạy được ở Terminal.app thì cũng chạy được trong IDE. CSR không cần và không sửa cấu hình IDE.
 
@@ -54,6 +61,6 @@ csr uninstall                     # dừng proxy; xoá vendor, sessions, logs; G
 csr uninstall --purge             # xoá toàn bộ ~/.csr, kể cả token của các tài khoản trong pool (hỏi xác nhận; --yes để bỏ qua)
 npm rm -g claude-smart-runtime    # gỡ lệnh csr
 ```
-Sau đó xoá dòng alias (nếu có) trong `~/.zshrc`. `~/.claude`, `~/.claude.json` và login của Claude Code không bị đụng tới ở bất kỳ bước nào; `claude` chạy độc lập như trước.
+Sau đó xoá dòng alias và dòng `eval "$(csr completion zsh)"` (nếu có) trong `~/.zshrc`. `~/.claude`, `~/.claude.json` và login của Claude Code không bị đụng tới ở bất kỳ bước nào; `claude` chạy độc lập như trước.
 
 `csr uninstall` chỉ xoá các mục CSR tạo ra theo tên trong `~/.csr` (file lạ được giữ lại và liệt kê), từ chối chạy nếu `CSR_HOME` trỏ vào thư mục home, `/` hoặc thư mục của Claude Code, và từ chối khi còn session `csr` đang chạy.

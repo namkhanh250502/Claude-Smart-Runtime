@@ -199,4 +199,41 @@ describe.skipIf(!hasVendoredTeamClaude)('rotation and quota (real TeamClaude, mo
     expect(res.status).toBe(200);
     expect(res.ms).toBeGreaterThan(1000);
   });
+
+  it('switches the whole proxy, pins and unpins one session (csr accounts switch)', async () => {
+    const accts = ['a', 'b'].map((id, i) => ({ ...fakeAccount(id), priority: i }));
+    sb = await createSandbox({ upstream: upstream.url, accounts: accts });
+    const m = manager(sb, {});
+    await expect(m.switchAccount({ name: 'acct-b' })).rejects.toThrow(/proxy is not running/);
+    const ep = await m.ensureProxy();
+    const lastCred = () => credsUsed().at(-1);
+
+    expect((await post(ep.baseUrl, 's1')).status).toBe(200);
+    expect(lastCred()).toBe('A');
+    const list = await m.switchAccount();
+    expect(list.output).toMatch(/^\* acct-a$/m);
+    expect(list.output).toMatch(/^ {2}acct-b$/m);
+
+    const sw = await m.switchAccount({ name: 'ACCT-B' }); // name is case-insensitive in csr
+    expect(sw.account).toBe('acct-b');
+    expect(sw.output).toMatch(/Switched to "acct-b"/);
+    await post(ep.baseUrl, 's2');
+    expect(lastCred()).toBe('B');
+    expect((await m.switchAccount()).output).toMatch(/^\* acct-b$/m);
+
+    // Pin one session back to A; the others stay on B.
+    const pin = await m.switchAccount({ name: 'acct-a', sessionId: 's3' });
+    expect(pin.output).toMatch(/pinned to "acct-a"/);
+    await post(ep.baseUrl, 's3');
+    expect(lastCred()).toBe('A');
+    await post(ep.baseUrl, 's4');
+    expect(lastCred()).toBe('B');
+    const unpin = await m.switchAccount({ sessionId: 's3', clear: true });
+    expect(unpin.output).toMatch(/unpinned/);
+    await post(ep.baseUrl, 's3');
+    expect(lastCred()).toBe('B');
+
+    await expect(m.switchAccount({ name: 'nobody' })).rejects.toThrow(/No account named "nobody"/);
+    for (const r of [list, sw, pin, unpin]) expect(r.output).not.toMatch(/sk-ant|test-token/);
+  });
 });
