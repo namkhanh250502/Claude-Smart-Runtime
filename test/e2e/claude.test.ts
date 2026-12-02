@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { CompactLog } from '../../src/optimizer/logs.js';
 import { ToolLedger } from '../../src/session/ledger.js';
+import type { UsageReport } from '../../src/usage/report.js';
+import { UsageStore } from '../../src/usage/tracker.js';
 import { SessionRegistry } from '../../src/session/registry.js';
 import { findTranscript } from '../../src/session/transcript.js';
 import { openDb } from '../../src/store/db.js';
@@ -78,6 +80,22 @@ function csr(
 
 const msgText = (r: { text: string }) => r.text;
 
+/** What the mock reported, summed the way `csr usage` sums it. */
+function sumUsage(
+  reqs: { usage?: { input: number; output: number; cacheRead: number; cacheWrite: number } }[],
+) {
+  const done = reqs.filter((r) => r.usage);
+  const t = { requests: done.length, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, tokens: 0 };
+  for (const { usage: u } of done) {
+    t.input += u!.input;
+    t.output += u!.output;
+    t.cacheRead += u!.cacheRead;
+    t.cacheWrite += u!.cacheWrite;
+    t.tokens += u!.input + u!.output + u!.cacheRead + u!.cacheWrite;
+  }
+  return t;
+}
+
 describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)', () => {
   let api: MockClaudeApi;
   let e: Env;
@@ -141,6 +159,40 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
     expect(JSON.stringify(db.prepare('SELECT * FROM tool_ledger').all())).not.toContain('side-effect');
   });
 
+  it('usage: hooks record every reply from the transcript, and `csr usage` matches what the API reported', async () => {
+    // A port nothing listens on: `csr usage` must not find some other TeamClaude on this machine.
+    writeFileSync(join(e.csrHome, 'config', 'runtime.yaml'), `teamclaude:\n  port: ${await freePort()}\n`);
+    api.script = (n) =>
+      n === 1
+        ? { kind: 'tool_use', name: 'Bash', input: { command: 'echo usage', description: 'u' } }
+        : { kind: 'text', text: `reply number ${n}` };
+    expect((await csr(e, ['--direct', '--', '-p', 'run it', '--allowedTools', 'Bash(echo:*)'])).code).toBe(0);
+    expect((await csr(e, ['resume', '--last', '--direct', '--', '-p', 'and again'])).code).toBe(0);
+    const expected = sumUsage(api.mainRequests());
+    expect(expected.requests).toBe(3);
+
+    // Recorded by the Stop/SessionEnd hooks, before `csr usage` catches up on anything.
+    const db = openDb(join(e.csrHome, 'csr.db'));
+    expect(new UsageStore(db).events()).toHaveLength(3);
+
+    const res = await csr(e, ['usage', '--since', 'all', '--json']);
+    expect(res.code).toBe(0);
+    const report = JSON.parse(res.stdout) as UsageReport;
+    expect(report.totals).toEqual(expected);
+    expect(report.byModel.map((m) => m.model)).toEqual([api.mainRequests()[0]!.body.model]);
+    expect(report.bySession).toHaveLength(1);
+    expect(report.accounts).toBeNull();
+    expect(report.accountsNote).toMatch(/proxy is not running/);
+
+    // Reading again adds nothing (offsets + dedupe by message id).
+    const again = JSON.parse((await csr(e, ['usage', '--since', 'all', '--json'])).stdout) as UsageReport;
+    expect(again.totals).toEqual(expected);
+
+    const text = await csr(e, ['usage', '--since', 'all']);
+    expect(text.stdout).toContain(`Total: ${expected.tokens.toLocaleString('en-US')} tokens in 3 replies`);
+    expect(text.stdout).toMatch(/Per account:\n {2}— the proxy is not running/);
+  });
+
   describe('context optimizer (Phase 6)', () => {
     // The summary request: it carries csr's template, and comes before any compaction output.
     const summarizing = (req: { text: string }) =>
@@ -171,14 +223,14 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
       expect(first.code).toBe(0);
     }
 
-    function lastCompaction() {
+    function lastCompaction(expectSmaller = true) {
       const [ev] = new CompactLog(openDb(join(e.csrHome, 'csr.db'))).list();
       expect(ev).toBeDefined();
       expect(ev!.anchorsChars).toBeGreaterThan(0);
       expect(ev!.summaryChars).toBeGreaterThan(0);
       expect(ev!.tokensBefore).toBeGreaterThan(0);
       expect(ev!.tokensAfter).toBeGreaterThan(0);
-      expect(ev!.tokensAfter!).toBeLessThan(ev!.tokensBefore!);
+      if (expectSmaller) expect(ev!.tokensAfter!).toBeLessThan(ev!.tokensBefore!);
       process.stderr.write(
         `[e2e] ${ev!.trigger} compaction: ${ev!.tokensBefore} → ${ev!.tokensAfter} tokens (mock usage), ` +
           `anchors ${ev!.anchorsChars} chars, summary ${ev!.summaryChars} chars\n`,
@@ -213,12 +265,14 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
       writeFileSync(join(e.csrHome, 'config', 'context.yaml'), 'autoCompactPct: 1\n');
       await twoTurns();
       const base = api.script;
+      // A tool call in this turn gives Claude Code a second point to check the threshold; the summary
+      // request itself always gets a summary, whichever number it is.
       api.script = (n, req) =>
-        n === 3
+        !summarizing(req) && n === 3
           ? { kind: 'tool_use', name: 'Bash', input: { command: 'echo hi', description: 'x' } }
           : base(n, req);
-      // The big answer (~24k mock tokens) is over 1% of the window: Claude Code compacts
-      // between the two requests of this turn (verified: without autoCompactPct it does not).
+      // The big answer (~24k mock tokens) is over 1% of the window: Claude Code compacts on its own
+      // during this turn (verified: without autoCompactPct it does not).
       const res = await csr(e, [
         'resume',
         '--last',
@@ -237,7 +291,11 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
         .at(-1)!;
       expect(next.text).toContain(REINJECTED);
       expect(count(next.text, 'never touch the billing module')).toBe(1);
-      expect(lastCompaction().trigger).toBe('auto');
+      // Claude Code keeps the newest messages through a compaction, and here the newest is the big
+      // answer itself: the context does not shrink, and csr reports that as it is.
+      const ev = lastCompaction(false);
+      expect(ev.trigger).toBe('auto');
+      expect(ev.tokensBefore!).toBeGreaterThan(24_000); // the big answer's output counts
     });
   });
 
@@ -357,6 +415,44 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
       expect(api.mainRequests().map(accountOf)).toEqual(['A', 'B']);
       const s = new SessionRegistry(openDb(join(e.csrHome, 'csr.db'))).list()[0]!;
       expect(s.lastAccount).toBe('acct-b');
+    });
+
+    it('usage per account from TeamClaude history matches what the API reported for each account (Phase 7)', async () => {
+      await withPool();
+      writeFileSync(join(e.csrHome, 'config', 'accounts.yaml'), 'usageHistory: true\n');
+      api.script = (n, req) =>
+        accountOf(req) === 'A' && n === 1
+          ? { kind: 'quota-rejected' }
+          : { kind: 'text', text: `served ${n}` };
+      const res = await csr(e, ['--', '-p', 'hello']);
+      expect(res.code).toBe(0);
+      expect((await csr(e, ['resume', '--last', '--', '-p', 'more'])).code).toBe(0);
+
+      const out = await csr(e, ['usage', '--since', '5h', '--json']);
+      expect(out.code).toBe(0);
+      const report = JSON.parse(out.stdout) as UsageReport;
+      // csr's own numbers (transcript) = the conversation's replies.
+      expect(report.totals).toEqual(sumUsage(api.mainRequests()));
+      // TeamClaude's numbers = every completed request through the proxy, side calls included.
+      expect(report.accounts?.available).toBe(true);
+      for (const acct of ['A', 'B']) {
+        const want = sumUsage(
+          api.requests.filter((r) => r.url.startsWith('/v1/messages') && accountOf(r) === acct),
+        );
+        const got = report.accounts!.accounts.find((a) => a.account === `acct-${acct.toLowerCase()}`);
+        process.stderr.write(
+          `[e2e] account ${acct}: mock ${JSON.stringify(want)} teamclaude ${JSON.stringify(got)}\n`,
+        );
+        if (want.requests === 0) continue;
+        expect(got).toMatchObject({
+          input: want.input,
+          output: want.output,
+          cacheRead: want.cacheRead,
+          cacheWrite: want.cacheWrite,
+        });
+      }
+      // A's 429 was retried on B inside the proxy: not a refusal of the pool, and no tokens for A.
+      expect(report.accounts!.accounts.find((a) => a.account === 'acct-a')?.tokens ?? 0).toBe(0);
     });
 
     it('a stream cut after the header reaches Claude Code, which retries; neither csr nor the proxy resends (TEST #12, after header)', async () => {

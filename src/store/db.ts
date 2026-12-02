@@ -75,7 +75,7 @@ const MIGRATIONS: string[] = [
     trigger           TEXT,
     anchors_chars     INTEGER,
     summary_chars     INTEGER,
-    -- context size (input + cache read + cache write) of the last reply before, and the first after
+    -- context size: before = last reply's input + cache + output; after = first request's input + cache
     tokens_before     INTEGER,
     tokens_after      INTEGER
   );
@@ -90,6 +90,40 @@ const MIGRATIONS: string[] = [
     at                INTEGER NOT NULL
   );
   CREATE INDEX read_log_lookup ON read_log (claude_session_id, path_hash, mtime_ms);
+  `,
+  // 4: usage tracker (Phase 7) — token counts per API reply from Claude Code's transcripts,
+  // how far each transcript was read (path hashed), and the latest statusline reading per session
+  `
+  CREATE TABLE usage_events (
+    claude_session_id TEXT NOT NULL,
+    message_id        TEXT NOT NULL,
+    csr_id            TEXT,
+    at                INTEGER NOT NULL,
+    model             TEXT,
+    input             INTEGER NOT NULL DEFAULT 0,
+    output            INTEGER NOT NULL DEFAULT 0,
+    cache_read        INTEGER NOT NULL DEFAULT 0,
+    cache_write       INTEGER NOT NULL DEFAULT 0,
+    sidechain         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (claude_session_id, message_id)
+  );
+  CREATE INDEX usage_events_at ON usage_events (at);
+
+  CREATE TABLE usage_offsets (
+    path_hash TEXT PRIMARY KEY,
+    offset    INTEGER NOT NULL,
+    at        INTEGER NOT NULL
+  );
+
+  CREATE TABLE statusline_snapshots (
+    claude_session_id TEXT PRIMARY KEY,
+    at                INTEGER NOT NULL,
+    model             TEXT,
+    cost_usd          REAL,
+    ctx_pct           REAL,
+    five_hour_pct     REAL,
+    seven_day_pct     REAL
+  );
   `,
 ];
 

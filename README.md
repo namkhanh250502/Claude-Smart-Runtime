@@ -28,6 +28,7 @@ csr status              # proxy, account đang dùng, thiết lập rotation, c�
 csr quota               # quota 5h / 7d / 7d Sonnet và thời điểm reset của từng account
 csr doctor              # kiểm tra môi trường (node, claude, teamclaude, quyền file)
 csr doctor context      # những gì nạp vào mọi request ở đây (CLAUDE.md, MCP, skills) và token trước/sau các lần compact
+csr usage               # token theo model, ngày, session (--since 24h|7d|all, --session <id>, --json); theo account nếu bật accounts.usageHistory
 csr proxy start | stop | restart
 csr proxy sync          # áp thiết lập rotation trong accounts.yaml cho TeamClaude (--dry-run để xem trước)
 csr proxy logs          # xem log proxy

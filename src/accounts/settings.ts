@@ -14,10 +14,16 @@ export interface RotationSettings {
   /** Seconds a request waits for an account when every one is spent; 0 = answer 429 at once. */
   holdSeconds: number;
   persistSessionAffinity: boolean;
+  /** TeamClaude `proxy.usageHistory`: per-account usage in its own SQLite file, served at /teamclaude/usage. */
+  usageHistory: boolean;
 }
 
 /** Keys TeamClaude reads only when the server starts. */
-export const STARTUP_ONLY_KEYS: (keyof RotationSettings)[] = ['holdSeconds', 'persistSessionAffinity'];
+export const STARTUP_ONLY_KEYS: (keyof RotationSettings)[] = [
+  'holdSeconds',
+  'persistSessionAffinity',
+  'usageHistory',
+];
 
 export function roundThreshold(ratio: number): number {
   return Math.round(ratio * 1000) / 1000;
@@ -30,6 +36,7 @@ export function desiredSettings(accounts: AccountsConfig, runtime: RuntimeConfig
     distributeSessions: accounts.distributeSessions,
     holdSeconds: runtime.onAllExhausted === 'hold' ? accounts.holdSeconds : 0,
     persistSessionAffinity: accounts.persistSessionAffinity,
+    usageHistory: accounts.usageHistory,
   };
 }
 
@@ -56,6 +63,7 @@ export function actualSettings(raw: Record<string, unknown>): {
     distributeSessions: distribute,
     holdSeconds: typeof raw.holdSeconds === 'number' ? raw.holdSeconds : 0,
     persistSessionAffinity: raw.persistSessionAffinity === true,
+    usageHistory: raw.usageHistory === true,
   };
 }
 

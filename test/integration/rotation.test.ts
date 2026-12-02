@@ -14,6 +14,7 @@ const DEFAULTS: RotationSettings = {
   distributeSessions: 'off',
   holdSeconds: 0,
   persistSessionAffinity: false,
+  usageHistory: false,
 };
 
 async function post(baseUrl: string, sessionId: string) {
@@ -71,9 +72,11 @@ describe.skipIf(!hasVendoredTeamClaude)('rotation and quota (real TeamClaude, mo
       distributeSessions: 'adaptive',
       holdSeconds: 30,
       persistSessionAffinity: true,
+      usageHistory: true,
     });
+    const proxyBefore = rawConfig().proxy as Record<string, unknown>;
 
-    expect((await m.syncSettings({ dryRun: true })).changes).toHaveLength(4);
+    expect((await m.syncSettings({ dryRun: true })).changes).toHaveLength(5);
     expect(rawConfig().holdSeconds).toBeUndefined(); // dry run wrote nothing
 
     const res = await m.syncSettings();
@@ -84,6 +87,8 @@ describe.skipIf(!hasVendoredTeamClaude)('rotation and quota (real TeamClaude, mo
     expect(cfg.distributeSessions).toBe('adaptive');
     expect(cfg.holdSeconds).toBe(30);
     expect(cfg.persistSessionAffinity).toBe(true);
+    // usageHistory lives under proxy; the rest of proxy (port, key) is kept.
+    expect(cfg.proxy).toEqual({ ...proxyBefore, usageHistory: true });
     // Tokens and every account row are as they were (ids may be added by TeamClaude).
     const strip = (rows: unknown) => (rows as Record<string, unknown>[]).map(({ id: _id, ...rest }) => rest);
     expect(strip(cfg.accounts)).toEqual(strip(JSON.parse(accountsBefore)));

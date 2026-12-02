@@ -16,7 +16,12 @@ export interface Anchors {
   filesChanged: string[];
   filesRead: string[];
   errors: string[];
-  /** Context size of the newest reply (or the first after `since`): input + cache read + cache write tokens. */
+  /**
+   * Without `since`: the conversation's size after its newest reply — what that
+   * request sent (input + cache read + cache write) plus the reply itself (output).
+   * With `since`: what the first request after that time sent (no output), i.e.
+   * the context right after a compaction.
+   */
   lastContextTokens: number | null;
 }
 
@@ -137,8 +142,8 @@ export function extractAnchors(jsonl: string, opts: ExtractOptions = {}): Anchor
       if (isObj(msg.usage) && counts) {
         const u = msg.usage;
         const n = (k: string) => (typeof u[k] === 'number' ? (u[k] as number) : 0);
-        const total = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens');
-        if (total > 0) a.lastContextTokens = total;
+        const sent = n('input_tokens') + n('cache_read_input_tokens') + n('cache_creation_input_tokens');
+        if (sent > 0) a.lastContextTokens = opts.since === undefined ? sent + n('output_tokens') : sent;
       }
     }
   }

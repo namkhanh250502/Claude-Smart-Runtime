@@ -17,6 +17,16 @@ import { createLogger, silentLogger, type Logger } from '../logging/logger.js';
 import { contextReport } from '../optimizer/doctor-context.js';
 import { CompactLog, ReadLog } from '../optimizer/logs.js';
 import { renderStatusLine } from '../optimizer/statusline.js';
+import {
+  buildReport,
+  formatUsageReport,
+  parseSince,
+  teamclaudeWindow,
+  type SessionInfo,
+} from '../usage/report.js';
+import { snapshotFromStatusInput, StatusSnapshots, UsageStore } from '../usage/tracker.js';
+import { findTranscript } from '../session/transcript.js';
+import type { TeamClaudeUsage } from '../adapters/teamclaude.js';
 import { resolveCsrPaths } from '../paths.js';
 import { ToolLedger } from '../session/ledger.js';
 import { SessionRegistry, type CsrSession } from '../session/registry.js';
@@ -280,6 +290,7 @@ async function hookAction(
       const res = handleHook(name as HookName, input, {
         registry: new SessionRegistry(db),
         ledger: new ToolLedger(db),
+        usage: new UsageStore(db),
         ...(process.env.CSR_SESSION_ID ? { csrSessionId: process.env.CSR_SESSION_ID } : {}),
         repeatWindowMs: Math.max(0, Number(opts.window ?? 30)) * 60_000,
         ...hintOptions(opts),
@@ -390,13 +401,29 @@ export function buildProgram(passthrough: string[]): Command {
     .action(async (opts: { suggestPct: string }) => {
       // Fail-open, like the hooks: always print a line and exit 0.
       let line = 'csr';
+      let input: unknown = {};
       try {
         const raw = await readStdin(2000);
-        line = renderStatusLine(raw.trim() ? JSON.parse(raw) : {}, Number(opts.suggestPct) || 70);
+        input = raw.trim() ? JSON.parse(raw) : {};
+        line = renderStatusLine(input, Number(opts.suggestPct) || 70);
       } catch {
         /* keep the bare line */
       }
       process.stdout.write(`${line}\n`);
+      // Keep the reading for `csr usage` (cost estimate, plan usage), at most every 5 s per session.
+      try {
+        const snap = snapshotFromStatusInput(input, Date.now());
+        if (snap) {
+          const db = openDb(resolveCsrPaths(process.env).dbPath);
+          try {
+            new StatusSnapshots(db).save(snap);
+          } finally {
+            db.close();
+          }
+        }
+      } catch {
+        /* fail-open */
+      }
       process.exitCode = 0;
     });
 
@@ -606,6 +633,86 @@ export function buildProgram(passthrough: string[]): Command {
         warn: (m) => printWarnings([m]),
       });
       process.exitCode = exitCodeOf(result);
+    });
+
+  program
+    .command('usage')
+    .description('token usage per model, day, session and account (from transcripts and TeamClaude)')
+    .option('--since <period>', 'e.g. 24h, 7d, 2w, all, or a date', '7d')
+    .option('--session <ref>', 'one csr session (id prefix, name or Claude Code session id)')
+    .option('--by <views>', 'tables to show: model,day,session', 'model,day,session')
+    .option('--json', 'machine-readable output')
+    .action(async (opts: { since: string; session?: string; by: string; json?: boolean }) => {
+      const app = ctx();
+      const now = Date.now();
+      let since: number;
+      try {
+        since = parseSince(opts.since, now);
+      } catch (err) {
+        throw new CsrError((err as Error).message, 'USAGE', 2);
+      }
+      const db = app.db();
+      const registry = new SessionRegistry(db);
+      const store = new UsageStore(db);
+      const sessions = registry.list({ limit: 100_000 });
+      const target = opts.session ? registry.find(opts.session) : null;
+      // Catch up on replies the hooks did not see (hooks off, a crash, a session run without csr's settings).
+      for (const s of target ? [target] : sessions.filter((x) => x.lastSeenAt >= since)) {
+        const t = findTranscript(s.claudeSessionId, s.cwd);
+        if (t) store.ingestSession(t, s.claudeSessionId, s.csrId);
+      }
+      const events = store.events({
+        since,
+        ...(target ? { session: { csrId: target.csrId, claudeSessionId: target.claudeSessionId } } : {}),
+      });
+
+      let accounts: TeamClaudeUsage | null = null;
+      let accountsNote: string | null = null;
+      if (target) accountsNote = 'TeamClaude does not split usage by session';
+      else {
+        const port = app.accounts.resolvePort();
+        const health = await app.adapter.health(port, 1500);
+        if (!health.ok) accountsNote = 'the proxy is not running (`csr proxy start`)';
+        else {
+          try {
+            accounts = await app.adapter.usage(port, teamclaudeWindow(since, now));
+            if (!accounts.available) {
+              accountsNote = app.loaded.config.accounts.usageHistory
+                ? 'TeamClaude history is not on yet: run `csr proxy restart`'
+                : 'turn on accounts.usageHistory (TeamClaude keeps per-account history), then `csr proxy restart`';
+            }
+          } catch (err) {
+            accountsNote = `TeamClaude usage unavailable: ${(err as Error).message}`;
+          }
+        }
+      }
+      const info: SessionInfo[] = sessions.map((s) => ({
+        csrId: s.csrId,
+        claudeSessionId: s.claudeSessionId,
+        cwd: s.cwd,
+        lastAccount: s.lastAccount ?? null,
+      }));
+      const count = (sql: string) => (db.prepare(sql).get(since) as { n: number }).n;
+      const report = buildReport({
+        since,
+        until: now,
+        events,
+        sessions: info,
+        snapshots: new StatusSnapshots(db).list({ since }),
+        compactions: count('SELECT COUNT(*) AS n FROM compact_events WHERE at >= ?'),
+        accountSwitches: count('SELECT COUNT(*) AS n FROM switch_events WHERE at >= ?'),
+        accounts,
+        accountsNote,
+      });
+      if (opts.json) {
+        process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+        return;
+      }
+      const by = opts.by
+        .split(',')
+        .map((v) => v.trim())
+        .filter((v): v is 'model' | 'day' | 'session' => ['model', 'day', 'session'].includes(v));
+      process.stdout.write(`${formatUsageReport(report, { by })}\n`);
     });
 
   program

@@ -26,6 +26,8 @@ export interface ApiRequest {
   main: boolean;
   body: { messages?: unknown[]; tools?: unknown[]; model?: string; stream?: boolean };
   text: string;
+  /** The usage this mock reported for a completed reply (undefined for errors and cut streams). */
+  usage?: { input: number; output: number; cacheRead: number; cacheWrite: number };
 }
 
 export interface MockClaudeApi {
@@ -111,6 +113,14 @@ export async function startMockClaudeApi(): Promise<MockClaudeApi> {
       }
 
       const model = body.model ?? 'claude-sonnet-5-5';
+      // Stand-ins: input grows with the conversation (messages only), so a compaction shows up in it;
+      // main requests also report cache reads/writes, so every usage field is exercised.
+      const usage = {
+        input: Math.ceil(JSON.stringify(body.messages ?? []).length / 4),
+        cacheRead: main ? 1000 : 0,
+        cacheWrite: main ? 7 * requests.length : 0,
+        output: 0,
+      };
       const message = {
         id: `msg_e2e_${requests.length}`,
         type: 'message',
@@ -118,16 +128,23 @@ export async function startMockClaudeApi(): Promise<MockClaudeApi> {
         model,
         content: [],
         stop_reason: null,
-        // A stand-in that grows with the conversation (messages only), so a compaction shows up in it.
-        usage: { input_tokens: Math.ceil(JSON.stringify(body.messages ?? []).length / 4), output_tokens: 0 },
+        usage: {
+          input_tokens: usage.input,
+          cache_read_input_tokens: usage.cacheRead,
+          cache_creation_input_tokens: usage.cacheWrite,
+          output_tokens: 0,
+        },
       };
       if (!body.stream) {
+        usage.output = 3;
+        entry.usage = usage;
         res.writeHead(200, { ...headers, 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
             ...message,
             content: [{ type: 'text', text: reply.kind === 'text' ? reply.text : 'ok' }],
             stop_reason: 'end_turn',
+            usage: { ...message.usage, output_tokens: 3 },
           }),
         );
         return;
@@ -163,7 +180,12 @@ export async function startMockClaudeApi(): Promise<MockClaudeApi> {
         ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text: reply.text } });
       }
       ev('content_block_stop', { index: 0 });
-      ev('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 1 } });
+      usage.output = reply.kind === 'text' ? Math.max(1, Math.ceil(reply.text.length / 4)) : 11;
+      entry.usage = usage;
+      ev('message_delta', {
+        delta: { stop_reason: stop, stop_sequence: null },
+        usage: { output_tokens: usage.output },
+      });
       ev('message_stop', {});
       res.end();
     });

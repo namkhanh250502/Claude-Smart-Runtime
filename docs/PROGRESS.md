@@ -260,7 +260,7 @@ decided by: default — Claude Code's default (other, confidence 0.75 by rules: 
 | PreCompact template | `csr hook pre-compact` in template 10 mục (theo Hermes) + anchors, tổng ≤ 10 000 ký tự; Claude Code thêm vào prompt tóm tắt. `context.preCompactTemplate` = `default` hoặc file của người dùng (đọc lỗi ⇒ default) |
 | Anchors | `src/optimizer/anchors.ts` đọc phần cuối transcript (≤ 4 MB, đọc phòng thủ, dòng hỏng bỏ qua): 6 yêu cầu gần nhất của người dùng (bỏ `isMeta`, lệnh `/…`, tóm tắt compact), file đã sửa (Write/Edit/MultiEdit/NotebookEdit), file đã đọc, 5 lỗi tool gần nhất; mọi chuỗi qua `redactString`. Cắt theo `anchorsMaxChars`, bỏ file đã đọc trước. Lưu `~/.csr/sessions/<id>/anchors.md` (600) |
 | Re-inject | `SessionStart` `source=compact` ⇒ `additionalContext` = anchors, **chỉ sau auto-compact** (xem phát hiện bên dưới) |
-| Đo token trước/sau | Bảng `compact_events` (migration 3): `tokens_before` = context (input + cache read + cache write) của reply cuối trước compact; `tokens_after` = reply đầu tiên sau compact, điền ở hook `Stop`; `summary_chars` từ `PostCompact.compact_summary`. Xem bằng `csr doctor context` |
+| Đo token trước/sau | Bảng `compact_events` (migration 3): `tokens_before` = context sau reply cuối trước compact (input + cache read + cache write + output của reply đó; phần output thêm ở Phase 7); `tokens_after` = input + cache của request đầu tiên sau compact, điền ở hook `Stop`; `summary_chars` từ `PostCompact.compact_summary`. Xem bằng `csr doctor context` |
 | `autoCompactPct` | Truyền `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` cho lần chạy |
 | Statusline (opt-in) | `context.statusLine: true` ⇒ `--settings` có `statusLine: csr statusline --suggest-pct N`: `csr · Opus · ctx 73% · /compact suggested · 5h 41%`. Fail-open (luôn in một dòng, exit 0). Tắt mặc định vì thay status line của người dùng |
 | Advisory Read lớn (opt-in) | `largeReadAdvisoryKB > 0` ⇒ hook PreToolUse/PostToolUse `Read`: đọc lại **toàn bộ** cùng file ≥ ngưỡng, mtime không đổi, chưa compact từ lần đọc trước ⇒ nhắc dùng nội dung đã có hoặc `offset/limit`. Không chặn. `read_log` chỉ lưu sha256 đường dẫn |
@@ -302,3 +302,55 @@ Số token ở e2e là của mock (độ dài `messages`/4), chỉ chứng minh 
 - Việc Claude Code giữ output PreCompact sau `/compact` thủ công là hành vi quan sát được trên 2.1.334, không phải hợp đồng; nếu phiên bản sau đổi, anchors sẽ không còn sau compact thủ công (chỉ còn trong bản tóm tắt).
 - Anchors dựa trên định dạng transcript nội bộ của Claude Code; đổi định dạng ⇒ anchors rỗng, compact vẫn chạy bình thường (fail-open).
 - Hook không nạp config: template, giới hạn anchors và ngưỡng Read đi theo tham số lệnh hook trong `settings.json` của lần chạy.
+
+## Phase 7 — Usage Tracking ✅ (Claude Code thật + mock API + TeamClaude thật, 2026-12-02)
+
+Không tự tính giá, không ước lượng token: mọi con số lấy từ `usage` mà API trả về (qua transcript của Claude Code hoặc qua TeamClaude). Trường không có dữ liệu hiển thị `—`.
+
+| Nguồn | Cách lấy | Lưu |
+|---|---|---|
+| Transcript Claude Code | Hook `Stop` và `SessionEnd` đọc phần mới của transcript (offset theo sha256 đường dẫn, chỉ đọc tới dòng hoàn chỉnh cuối; file ngắn lại ⇒ đọc lại từ đầu) và transcript subagent (`<id>/subagents/*.jsonl`, đánh dấu sidechain). Một reply được ghi thành nhiều dòng cùng `message.id` ⇒ khoá (session, message id), gộp bằng MAX. `csr usage` đọc bù các session trong registry (khi hook tắt hoặc crash) | `usage_events`, `usage_offsets` (migration 4) |
+| Statusline (khi `context.statusLine`) | `csr statusline` lưu reading mới nhất mỗi session, tối đa 5 s/lần: ước tính chi phí của chính Claude Code (`cost.total_cost_usd`), % context, quota 5h/7d (`rate_limits`) — cùng số `/usage` của Claude Code hiển thị | `statusline_snapshots` |
+| TeamClaude (opt-in `accounts.usageHistory`) | Đồng bộ thành `proxy.usageHistory` qua `atomicConfigUpdate` (khoá trong allowlist, snapshot trước khi ghi); `csr usage` gọi `GET /teamclaude/usage?window=5h|7d|30d` | DB của TeamClaude: `~/.csr/teamclaude/teamclaude.usage.db` |
+| Đếm khác | `compact_events`, `switch_events` trong khoảng thời gian | — |
+
+`csr usage [--since 24h|7d|2w|all|<ngày>] [--session <ref>] [--by model,day,session] [--json]`: bảng theo model, ngày (giờ địa phương), session (kèm chi phí ước tính của Claude Code nếu có, account cuối, thư mục), tổng + phần của subagent, số compact/đổi account, quota 5h/7d từ statusline, bảng theo account của TeamClaude (cửa sổ 5h/7d/30d nhỏ nhất bao được khoảng `--since`) hoặc lý do không có (`proxy is not running`, `turn on accounts.usageHistory`…).
+
+### Sai số / khác biệt đã ghi nhận
+- **Transcript vs API:** khớp chính xác (e2e: tổng input/output/cache read/cache write của 3 reply = đúng số mock API trả về).
+- **TeamClaude vs API:** khớp chính xác theo từng account (e2e: account B `input 5121, cacheRead 2000, cacheWrite 35, output 4` ở cả hai phía).
+- **Transcript vs TeamClaude:** TeamClaude đếm **mọi** request qua proxy, gồm lời gọi phụ của Claude Code (đặt tiêu đề, tóm tắt khi compact, classifier của router) mà transcript không ghi ⇒ số TeamClaude ≥ số transcript. TeamClaude không tách theo session. Request đi `--direct` không qua TeamClaude.
+- Lỗi 429 mà TeamClaude tự chuyển sang account khác không tính là `refusals` (refusals = cả pool không phục vụ được); account bị 429 không có token nào.
+- Chi phí chỉ là ước tính của chính Claude Code (cột `COST*`), chỉ có khi bật `context.statusLine` và chạy giao diện tương tác.
+
+### Sửa ở Phase 6 nhờ test Phase 7
+- `tokens_before` của compact trước đây chỉ là input của request cuối, thiếu output của chính reply đó (nằm trong context). Giờ: trước = input + cache + output của reply cuối; sau = input + cache của request đầu tiên sau compact.
+- Mock báo thêm cache token ⇒ Claude Code auto-compact ngay **trước** turn thay vì giữa turn; test auto-compact giờ luôn trả bản tóm tắt cho request tóm tắt. Quan sát thêm: Claude Code giữ tin nhắn mới nhất qua compact — nếu tin đó lớn thì context không nhỏ đi (`27694 → 28082`), và CSR báo đúng như vậy.
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 15 passed (15) · Tests 157 passed (157)  (gồm integration + e2e, không test nào skip)
+[e2e] account B: mock {"requests":2,"input":5121,"output":4,"cacheRead":2000,"cacheWrite":35,"tokens":7160}
+                 teamclaude {"account":"acct-b","requests":2,"tokens":7160,"input":5121,"cacheRead":2000,"cacheWrite":35,"output":4,"refusals":0}
+[e2e] manual compaction: 27739 → 4557 tokens (mock usage) · auto compaction: 27694 → 28082 tokens (mock usage)
+$ csr usage --since all       (máy thật, chưa có session csr nào)
+Usage all time — tokens from Claude Code transcripts
+No usage recorded in this period.
+Compactions: 0 · account switches seen: 0
+Per account (TeamClaude history, window 30d, every request through the proxy):
+  — turn on accounts.usageHistory (TeamClaude keeps per-account history), then `csr proxy restart`
+```
+
+| Test | TEST_PLAN | Loại | Kết quả |
+|---|---|---|---|
+| 2 lần chạy (có tool call): hook ghi đủ 3 reply trước khi `csr usage` đọc bù; `csr usage --json` = đúng tổng mock API; chạy lại không cộng thêm; không có proxy ⇒ dòng account là `—` kèm lý do | DoD | E2E (Claude Code thật) | ✅ |
+| Qua TeamClaude thật với `usageHistory: true`, account A bị 429 rồi chuyển B: số transcript = reply hội thoại; số TeamClaude theo account = đúng từng trường mock trả cho account đó | DoD, #1 (phần usage) | E2E | ✅ |
+| `usageHistory` ghi vào `proxy.usageHistory`, giữ nguyên các khoá khác của `proxy`, token và account không đổi | — | Integration | ✅ |
+| Parse usage (dòng hỏng, synthetic, sidechain); gộp nhiều dòng cùng message id; đọc tăng dần, chờ dòng hoàn chỉnh, file bị ghi lại; subagents; lọc theo session/thời gian; hook Stop/SessionEnd | — | Unit | ✅ |
+| Snapshot statusline (throttle 5 s, trường thiếu ⇒ null); báo cáo theo model/ngày/session, `—` khi thiếu, bảng account, `--since`, chọn cửa sổ TeamClaude | — | Unit | ✅ |
+
+### Giới hạn (ghi rõ)
+- Statusline chỉ chạy trong giao diện tương tác (không có ở `-p`) nên chi phí ước tính và quota 5h/7d chỉ có khi bật `context.statusLine` và dùng tương tác; e2e không kiểm được phần này (chỉ unit).
+- Statusline chưa hiện tên account (plan ban đầu `acct a (5h …)`): cần hỏi proxy mỗi lần render; account theo session xem ở `csr sessions`/`csr usage`.
+- Lời gọi tóm tắt khi compact và classifier `claude -p --no-session-persistence` không có trong transcript ⇒ chỉ thấy qua TeamClaude.
+- Định dạng transcript là nội bộ của Claude Code; đổi định dạng ⇒ usage từ transcript rỗng (vẫn còn số TeamClaude nếu bật).

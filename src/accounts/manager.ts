@@ -179,10 +179,11 @@ export class AccountManager {
     };
     if (has('switchThreshold')) await cli(['threshold', thresholdPercentArg(rotation.switchThreshold)]);
     if (has('distributeSessions')) await cli(['distribute', rotation.distributeSessions]);
-    if (has('holdSeconds') || has('persistSessionAffinity')) {
+    if (has('holdSeconds') || has('persistSessionAffinity') || has('usageHistory')) {
       await adapter.updateStartupSettings({
         ...(has('holdSeconds') ? { holdSeconds: rotation.holdSeconds } : {}),
         ...(has('persistSessionAffinity') ? { persistSessionAffinity: rotation.persistSessionAffinity } : {}),
+        ...(has('usageHistory') ? { usageHistory: rotation.usageHistory } : {}),
       });
     }
     enforcePermissions(adapter.configPath);

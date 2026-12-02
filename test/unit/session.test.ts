@@ -24,10 +24,10 @@ describe('csr.db', () => {
     const db = openDb(path);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect((db.prepare('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode).toBe('wal');
-    expect(schemaVersion(db)).toBe(3);
+    expect(schemaVersion(db)).toBe(4);
     db.close();
     const again = openDb(path);
-    expect(schemaVersion(again)).toBe(3);
+    expect(schemaVersion(again)).toBe(4);
     again.close();
   });
 

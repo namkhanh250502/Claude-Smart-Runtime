@@ -31,7 +31,7 @@ export type ClientMode = 'base-url' | 'mitm';
 /** Top-level TeamClaude config keys CSR reads for rotation settings. */
 const ROTATION_KEYS = ['switchThreshold', 'distributeSessions', 'holdSeconds', 'persistSessionAffinity'];
 /** Keys CSR writes through atomicConfigUpdate (no TeamClaude CLI command exists for them). */
-const STARTUP_SETTING_KEYS = ['holdSeconds', 'persistSessionAffinity'];
+const STARTUP_SETTING_KEYS = ['holdSeconds', 'persistSessionAffinity', 'usageHistory'];
 
 export interface TeamClaudeOptions {
   paths: CsrPaths;
@@ -95,6 +95,30 @@ export const statusSchema = z
   .passthrough();
 
 export type TeamClaudeStatus = z.infer<typeof statusSchema>;
+
+const usageMeasures = {
+  requests: z.number().default(0),
+  tokens: z.number().default(0),
+  input: z.number().default(0),
+  cacheRead: z.number().default(0),
+  cacheWrite: z.number().default(0),
+  output: z.number().default(0),
+  refusals: z.number().default(0),
+};
+/** GET /teamclaude/usage?window=… (TeamClaude's usage history, proxy.usageHistory). */
+export const usageSummarySchema = z
+  .object({
+    window: z.string(),
+    available: z.boolean(),
+    since: z.number(),
+    until: z.number(),
+    totals: z.object(usageMeasures).passthrough(),
+    accounts: z.array(z.object({ account: z.string(), ...usageMeasures }).passthrough()).default([]),
+    models: z.array(z.object({ model: z.string(), ...usageMeasures }).passthrough()).default([]),
+  })
+  .passthrough();
+export type TeamClaudeUsage = z.infer<typeof usageSummarySchema>;
+export const USAGE_WINDOWS = ['5h', '7d', '30d'] as const;
 export type TeamClaudeAccountStatus = z.infer<typeof statusAccountSchema>;
 
 export interface ConfigSummary {
@@ -248,6 +272,10 @@ export class TeamClaudeAdapter {
     const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const k of ROTATION_KEYS) if (k in obj) out[k] = obj[k];
+    const proxy = obj.proxy;
+    if (proxy && typeof proxy === 'object' && 'usageHistory' in proxy) {
+      out.usageHistory = (proxy as Record<string, unknown>).usageHistory;
+    }
     return out;
   }
 
@@ -260,6 +288,8 @@ export class TeamClaudeAdapter {
   async updateStartupSettings(patch: {
     holdSeconds?: number;
     persistSessionAffinity?: boolean;
+    /** Written as proxy.usageHistory. */
+    usageHistory?: boolean;
   }): Promise<void> {
     if (!existsSync(this.entryPath)) {
       throw new DependencyMissingError(
@@ -273,7 +303,13 @@ export class TeamClaudeAdapter {
       'const { atomicConfigUpdate } = await import(mod);',
       'const patch = JSON.parse(json);',
       `const allowed = ${JSON.stringify(STARTUP_SETTING_KEYS)};`,
-      'await atomicConfigUpdate((c) => { for (const k of allowed) if (k in patch) c[k] = patch[k]; });',
+      'await atomicConfigUpdate((c) => {',
+      '  for (const k of allowed) {',
+      '    if (!(k in patch)) continue;',
+      "    if (k === 'usageHistory') c.proxy = { ...(c.proxy || {}), usageHistory: patch[k] };",
+      '    else c[k] = patch[k];',
+      '  }',
+      '});',
     ].join('\n');
     const clean: Record<string, unknown> = {};
     for (const k of STARTUP_SETTING_KEYS) if (k in patch) clean[k] = patch[k as keyof typeof patch];
@@ -352,6 +388,15 @@ export class TeamClaudeAdapter {
     });
     if (!res.ok) throw new ProxyUnavailableError(`TeamClaude quota answered HTTP ${res.status}`);
     return res.json();
+  }
+
+  /** TeamClaude's usage history for a window; `available: false` when proxy.usageHistory is off. */
+  async usage(port: number, window: (typeof USAGE_WINDOWS)[number]): Promise<TeamClaudeUsage> {
+    const res = await this.fetchImpl(`${this.baseUrl(port)}/teamclaude/usage?window=${window}`, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) throw new ProxyUnavailableError(`TeamClaude usage answered HTTP ${res.status}`);
+    return usageSummarySchema.parse(await res.json());
   }
 
   /** PID recorded by `start`, when that process still exists. */

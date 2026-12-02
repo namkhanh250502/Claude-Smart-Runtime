@@ -21,6 +21,7 @@ describe('rotation settings', () => {
       distributeSessions: 'off',
       holdSeconds: 0,
       persistSessionAffinity: true,
+      usageHistory: false,
     });
     expect(
       desiredSettings(
@@ -36,11 +37,14 @@ describe('rotation settings', () => {
       distributeSessions: 'off',
       holdSeconds: 0,
       persistSessionAffinity: false,
+      usageHistory: false,
     });
     expect(actualSettings({ distributeSessions: 'even', switchThreshold: 0.9 }).distributeSessions).toBe(
       'on',
     );
     expect(actualSettings({ distributeSessions: 'adaptive' }).distributeSessions).toBe('adaptive');
+    // proxy.usageHistory is nested in TeamClaude's config; the adapter lifts it to the top.
+    expect(actualSettings({ usageHistory: true }).usageHistory).toBe(true);
     // A per-bucket table is something CSR cannot express: it reads as different.
     expect(actualSettings({ switchThreshold: { unified7d: 0.9 } }).switchThreshold).toBeNull();
   });
@@ -51,6 +55,7 @@ describe('rotation settings', () => {
       distributeSessions: 'off',
       holdSeconds: 0,
       persistSessionAffinity: true,
+      usageHistory: false,
     });
     expect(changes).toEqual([
       { key: 'switchThreshold', from: 0.98, to: 0.95, startupOnly: false },

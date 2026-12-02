@@ -16,7 +16,7 @@ Mọi test tự động dùng `XDG_CONFIG_HOME`/`HOME` tạm, **không bao giờ
 
 | # | Kịch bản | Loại | Kỳ vọng |
 |---|---|---|---|
-| 1 | Một tài khoản bình thường | Int + E2E | Request đi qua proxy, usage ghi SQLite, statusline đúng account |
+| 1 | Một tài khoản bình thường | Int + E2E | Request đi qua proxy, usage ghi SQLite (transcript + lịch sử TeamClaude theo account khớp số API trả về) |
 | 2 | Ba tài khoản đồng thời | Int | Sticky trên account ưu tiên; `distributeSessions` phân tán khi bật |
 | 3 | Một account HTTP 429 rate-limit | Int | Không xoay; chờ ≤60s hoặc 1 hop sang account rảnh; client không thấy lỗi |
 | 4 | Hết quota 5h | Int | 429 `5h-status: rejected` ⇒ xoay + resend; `switch_events` +1 |

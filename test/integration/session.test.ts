@@ -105,6 +105,7 @@ describe.skipIf(!hasVendoredTeamClaude)('proxy restart (real TeamClaude, mock up
     distributeSessions: 'on',
     holdSeconds: 0,
     persistSessionAffinity: true,
+    usageHistory: false,
   };
 
   async function send(baseUrl: string, sessionId: string) {

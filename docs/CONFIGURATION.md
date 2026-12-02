@@ -27,7 +27,7 @@ Kiểm tra: `csr config print`, `csr config explain runtime.clientMode`, `csr co
 | `teamclaude.startTimeoutMs` | int · `15000` | Thời gian chờ proxy sẵn sàng |
 
 ## accounts.yaml
-Các khoá rotation được **đồng bộ sang config TeamClaude** mỗi khi `csr` khởi động hoặc dùng proxy (và bằng `csr proxy sync`). `switchThreshold`, `distributeSessions` đi qua CLI của TeamClaude (proxy đang chạy nhận ngay); `holdSeconds`, `persistSessionAffinity` ghi bằng `atomicConfigUpdate` của TeamClaude và chỉ có hiệu lực khi proxy khởi động lại (`csr proxy restart`). Giá trị cũ được snapshot vào `~/.csr/backups/settings-*.json`.
+Các khoá rotation được **đồng bộ sang config TeamClaude** mỗi khi `csr` khởi động hoặc dùng proxy (và bằng `csr proxy sync`). `switchThreshold`, `distributeSessions` đi qua CLI của TeamClaude (proxy đang chạy nhận ngay); `holdSeconds`, `persistSessionAffinity`, `usageHistory` ghi bằng `atomicConfigUpdate` của TeamClaude và chỉ có hiệu lực khi proxy khởi động lại (`csr proxy restart`). Giá trị cũ được snapshot vào `~/.csr/backups/settings-*.json`.
 
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
@@ -35,6 +35,7 @@ Các khoá rotation được **đồng bộ sang config TeamClaude** mỗi khi `
 | `distributeSessions` | `off` (`off`\|`on`\|`adaptive`\|`load`; `true`/`false` = `on`/`off`) | Phân tán session mới giữa các account cùng priority |
 | `persistSessionAffinity` | `true` | Giữ pin conversation→account qua restart proxy (tận dụng prompt cache) |
 | `holdSeconds` | `120` (1–3600) | Thời gian chờ tối đa khi `runtime.onAllExhausted: hold` |
+| `usageHistory` | `false` | Bật lịch sử usage theo account của TeamClaude (`proxy.usageHistory`): TeamClaude ghi token của mọi request qua proxy vào `~/.csr/teamclaude/teamclaude.usage.db` (không có nội dung request), `csr usage` đọc qua `/teamclaude/usage`. Cần `csr proxy restart` |
 | `allowImport` | `false` | Cho phép `teamclaude import` (dùng chung login với Claude Code — có thể làm hỏng login gốc). Không đặt được từ config project |
 
 Priority từng account đặt bằng `csr accounts priority <tên> <n>` (khoá `priorities` đã bỏ ở Phase 3 để chỉ còn một nguồn).

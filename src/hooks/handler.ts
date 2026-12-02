@@ -12,6 +12,10 @@ import { promptHint, type HintOptions } from '../router/hints.js';
 import type { ToolLedger } from '../session/ledger.js';
 import { DEFAULT_WATCHED_TOOLS } from '../session/ledger.js';
 import type { SessionRegistry } from '../session/registry.js';
+import { findTranscript } from '../session/transcript.js';
+import type { UsageStore } from '../usage/tracker.js';
+import { existsSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 /** Claude Code hook events CSR registers, by the name `csr hook <name>` takes. */
 export const HOOK_EVENTS = {
@@ -53,6 +57,8 @@ export interface HookDeps {
   repeatWindowMs: number;
   /** routing.perPromptHints: what the user-prompt-submit hook compares against. */
   promptHints?: HintOptions;
+  /** Usage tracker (Phase 7): Stop and SessionEnd read new replies' token counts from the transcript. */
+  usage?: UsageStore;
   /** Context optimizer (Phase 6): compaction anchors and the large-Read advisory. */
   optimizer?: OptimizerDeps;
   now?: () => number;
@@ -75,6 +81,19 @@ export function repeatWarning(tool: string, count: number, lastAt: number, now: 
     `in this session (last ${minutesAgo(lastAt, now)}). If you are retrying after an error or a resume, ` +
     `check the earlier result first: running it again may repeat its side effects.`
   );
+}
+
+/** Read the transcript's new replies into usage_events. Returns how many were added. */
+function ingestUsage(input: HookInput, deps: HookDeps): number {
+  const sid = input.session_id;
+  if (!deps.usage || !sid) return 0;
+  const path =
+    input.transcript_path && isAbsolute(input.transcript_path) && existsSync(input.transcript_path)
+      ? input.transcript_path
+      : input.cwd
+        ? findTranscript(sid, input.cwd)
+        : null;
+  return path ? deps.usage.ingestSession(path, sid, deps.csrSessionId ?? null) : 0;
 }
 
 /**
@@ -113,8 +132,11 @@ export function handleHook(name: HookName, input: HookInput, deps: HookDeps): Ho
     }
     case 'stop': {
       registry.touch(sid, { turn: true, ...(csrId ? { csrId } : {}) });
+      const read = ingestUsage(input, deps);
       const after = opt ? measureAfterCompact(optIn, opt) : null;
-      return after === null ? { stdout: '' } : { stdout: '', note: `tokens after compact: ${after}` };
+      const notes = [read ? `usage +${read}` : '', after === null ? '' : `tokens after compact: ${after}`];
+      const note = notes.filter(Boolean).join(', ');
+      return note ? { stdout: '', note } : { stdout: '' };
     }
     case 'pre-compact': {
       if (!opt) return { stdout: '' };
@@ -126,9 +148,11 @@ export function handleHook(name: HookName, input: HookInput, deps: HookDeps): Ho
     case 'post-compact':
       if (opt) onPostCompact(sid, input.compact_summary, opt);
       return { stdout: '' };
-    case 'session-end':
+    case 'session-end': {
       registry.touch(sid, { endReason: input.reason ?? 'other', ...(csrId ? { csrId } : {}) });
-      return { stdout: '' };
+      const read = ingestUsage(input, deps);
+      return read ? { stdout: '', note: `usage +${read}` } : { stdout: '' };
+    }
     case 'post-tool-use': {
       const tool = input.tool_name;
       if (tool === 'Read') {

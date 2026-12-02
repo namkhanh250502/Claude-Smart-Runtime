@@ -77,6 +77,8 @@ export const accountsSchema = z
     holdSeconds: z.number().int().min(1).max(3600).default(120),
     /** `teamclaude import` shares Claude Code's own login and can break it (RESEARCH R2). */
     allowImport: z.boolean().default(false),
+    /** TeamClaude's own per-account usage history (proxy.usageHistory), read by `csr usage`. */
+    usageHistory: z.boolean().default(false),
   })
   .strict();
 
