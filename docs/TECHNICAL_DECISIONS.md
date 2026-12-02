@@ -14,10 +14,12 @@
 - Repo rỗng nên không có ràng buộc; pnpm 11 có sẵn. ESM, `tsc --noEmit` strict, build bằng `tsup`.
 - Thư viện (đã cài): `commander` 15, `zod` 4, `yaml`, `pino` 10 (+ redaction), dev: TypeScript **5.9** (không dùng 7.x vì typescript-eslint chưa hỗ trợ), `vitest` 5, `eslint` 10 + `typescript-eslint`, `tsup`, `tsx`, `prettier`. Spawn dùng `node:child_process` (bỏ `execa`). SQLite dùng `node:sqlite` có sẵn (TD-08), không thêm dependency.
 
-## TD-03 · Model routing ở cấp session + subagent tiering; per-prompt chỉ advisory — Proposed
+## TD-03 · Model routing ở cấp session + subagent tiering; per-prompt chỉ advisory — Accepted (2026-12-02)
 - **Bối cảnh**: đã xác minh hook không thể đổi model main conversation; rewrite `model` ở proxy sẽ lệch với view của Claude Code (context window, thinking, cache) — RESEARCH §5, §7.
 - **Quyết định**: L1 chọn `--model` lúc launch; L2 inject subagent `csr-quick/worker/deep` có `model:`; L3 hint `UserPromptSubmit` opt-in.
 - **LLM classifier** chạy bằng `claude -p --model haiku` qua proxy (OAuth, client chính chủ) thay vì gọi API bằng API key; chỉ khi rule confidence < ngưỡng; có cache + timeout + fail-open.
+- ✅ Kiểm chứng trên Claude Code 2.1.334 (mock API): `--json-schema` trả kết quả ở `structured_output` (Claude Code dùng tool `StructuredOutput`), prompt đọc từ stdin; `--fallback-model` chuyển sang model dự phòng khi model chính trả 529 (sau 3 lần thử) hoặc 404; `--agents <json>` đưa subagent vào request; `additionalContext` của `UserPromptSubmit` tới được model.
+- Chi tiết khi làm: subagent (L2) bật mặc định khi router bật (`routing.subagents`), L3 opt-in. Ngưỡng `confidenceThreshold` chỉ quyết định có hỏi LLM hay không; câu trả lời LLM được dùng khi nó tự tin ≥ 0.5. Không dùng `--bare` cho classifier vì `--bare` bỏ OAuth.
 
 ## TD-04 · Lưu trữ OAuth secrets — **Cần người dùng quyết định**
 - **Bối cảnh**: yêu cầu "dùng Keychain"; TeamClaude chỉ hỗ trợ lưu token trong `~/.config/teamclaude.json` (0600, ghi atomic).

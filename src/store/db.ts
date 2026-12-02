@@ -54,6 +54,17 @@ const MIGRATIONS: string[] = [
     observer         INTEGER NOT NULL
   );
   `,
+  // 2: LLM classifier cache (Phase 5) — keyed by a hash, the prompt itself is not stored
+  `
+  CREATE TABLE route_cache (
+    key        TEXT PRIMARY KEY,
+    task_type  TEXT NOT NULL,
+    complexity INTEGER NOT NULL,
+    confidence REAL NOT NULL,
+    reason     TEXT NOT NULL,
+    at         INTEGER NOT NULL
+  );
+  `,
 ];
 
 export function openDb(path: string, opts: { busyTimeoutMs?: number } = {}): Db {

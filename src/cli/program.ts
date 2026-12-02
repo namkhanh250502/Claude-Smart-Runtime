@@ -18,6 +18,9 @@ import { resolveCsrPaths } from '../paths.js';
 import { ToolLedger } from '../session/ledger.js';
 import { SessionRegistry, type CsrSession } from '../session/registry.js';
 import { resolveResumeTarget, runClaudeSession } from '../session/runner.js';
+import { createRouter, routeLaunch } from '../router/launch.js';
+import { parseTiers, type HintOptions } from '../router/hints.js';
+import type { RouteDecision } from '../router/router.js';
 import { openDb } from '../store/db.js';
 import { csrVersion } from '../version.js';
 
@@ -46,8 +49,10 @@ export function applyFlagAliases(args: string[]): string[] {
 export function buildClaudeArgs(input: {
   model?: string | null;
   fallbacks?: string[];
-  prompt?: string;
+  prompt?: string | undefined;
   passthrough: string[];
+  /** Subagents for `--agents` (routing L2). */
+  agents?: Record<string, object> | null;
 }): string[] {
   const args: string[] = [];
   const passthroughHasModel = input.passthrough.some((a) => a === '--model' || a.startsWith('--model='));
@@ -56,6 +61,7 @@ export function buildClaudeArgs(input: {
   if (fallbacks.length && !input.passthrough.some((a) => a.startsWith('--fallback-model'))) {
     args.push('--fallback-model', fallbacks.join(','));
   }
+  if (input.agents && Object.keys(input.agents).length) args.push('--agents', JSON.stringify(input.agents));
   args.push(...input.passthrough);
   if (input.prompt) args.push(input.prompt);
   return args;
@@ -131,20 +137,26 @@ async function runAction(
   passthrough: string[],
 ) {
   const app = ctx();
-  const { config } = app.loaded;
+  const prompt = promptWords.length ? promptWords.join(' ') : undefined;
+  const { decision, agents, promptHints } = await routeLaunch(app, {
+    prompt,
+    override: opts.model,
+    direct: opts.direct,
+    passthrough,
+  });
+  if (decision.source === 'rules' || decision.source === 'llm' || decision.source === 'task-override') {
+    process.stderr.write(`csr: routed to ${decision.model}: ${decision.explanation}\n`);
+  }
+  if (decision.llm?.error) printWarnings([`LLM classifier skipped (${decision.llm.error})`]);
   const result = await runClaudeSession(app, {
-    model: opts.model ?? config.models.default,
+    model: decision.model,
     buildArgs: (model) =>
-      buildClaudeArgs({
-        model,
-        fallbacks: config.models.fallbacks,
-        ...(promptWords.length ? { prompt: promptWords.join(' ') } : {}),
-        passthrough,
-      }),
+      buildClaudeArgs({ model, fallbacks: decision.fallbacks, prompt, passthrough, agents }),
     ...(opts.direct ? { direct: true } : {}),
     passthrough,
     cwd: process.cwd(),
     warn: (m) => printWarnings([m]),
+    promptHints,
   });
   process.exitCode = exitCodeOf(result);
 }
@@ -207,7 +219,10 @@ async function readStdin(timeoutMs: number): Promise<string> {
  * it exits 0 with no output, so Claude Code carries on. It loads no config
  * (a broken config file must not break a session) — only CSR_HOME.
  */
-async function hookAction(name: string, opts: { window?: string }) {
+async function hookAction(
+  name: string,
+  opts: { window?: string; model?: string; threshold?: string; tiers?: string },
+) {
   let logger: Logger = silentLogger();
   try {
     const paths = resolveCsrPaths(process.env);
@@ -226,6 +241,7 @@ async function hookAction(name: string, opts: { window?: string }) {
         ledger: new ToolLedger(db),
         ...(process.env.CSR_SESSION_ID ? { csrSessionId: process.env.CSR_SESSION_ID } : {}),
         repeatWindowMs: Math.max(0, Number(opts.window ?? 30)) * 60_000,
+        ...hintOptions(opts),
       });
       if (res.stdout) process.stdout.write(`${res.stdout}\n`);
       logger.debug({ hook: name, session: input.session_id, note: res.note }, 'hook');
@@ -236,6 +252,38 @@ async function hookAction(name: string, opts: { window?: string }) {
     logger.warn({ hook: name, err: (err as Error).message }, 'hook failed (ignored)');
   }
   process.exitCode = 0;
+}
+
+function hintOptions(opts: { model?: string; threshold?: string; tiers?: string }): {
+  promptHints?: HintOptions;
+} {
+  const tiers = parseTiers(opts.tiers);
+  const threshold = Number(opts.threshold);
+  if (!opts.model || !tiers || !Number.isFinite(threshold)) return {};
+  return { promptHints: { model: opts.model, threshold, tiers } };
+}
+
+export function formatRouteDecision(d: RouteDecision, enabled: boolean): string {
+  const c = d.classification;
+  const lines = [
+    `model:      ${d.model ?? "Claude Code's default"}`,
+    `fallbacks:  ${d.fallbacks.length ? d.fallbacks.join(', ') : '—'}`,
+    `decided by: ${d.source} — ${d.explanation}`,
+  ];
+  if (c) {
+    lines.push(
+      `task:       ${c.taskType} (complexity ${c.complexity}/10, confidence ${c.confidence.toFixed(2)}, ${c.source})`,
+    );
+    lines.push(`reason:     ${c.reason}`);
+  }
+  if (d.llm) {
+    lines.push(
+      `llm:        ${d.llm.error ? `failed: ${d.llm.error}` : d.llm.cached ? 'answer from cache' : d.llm.called ? 'called' : 'not called'}`,
+    );
+  }
+  if (!enabled)
+    lines.push('', 'Routing is off: set routing.enabled: true (or CSR_ROUTING_ENABLED=1) to use it.');
+  return lines.join('\n');
 }
 
 export function buildProgram(passthrough: string[]): Command {
@@ -456,11 +504,16 @@ export function buildProgram(passthrough: string[]): Command {
       const registry = new SessionRegistry(app.db());
       const target = resolveResumeTarget(registry, opts.last ? undefined : ref, process.cwd());
       process.stderr.write(`csr: resuming ${target.csrId.slice(0, 8)} in ${target.cwd}\n`);
-      const { config } = app.loaded;
+      const { decision, agents, promptHints } = await routeLaunch(app, {
+        override: opts.model ?? target.model,
+        direct: opts.direct,
+        passthrough,
+      });
       const result = await runClaudeSession(app, {
         resume: target,
-        model: opts.model ?? target.model,
-        buildArgs: (model) => buildClaudeArgs({ model, fallbacks: config.models.fallbacks, passthrough }),
+        model: decision.model,
+        promptHints,
+        buildArgs: (model) => buildClaudeArgs({ model, fallbacks: decision.fallbacks, passthrough, agents }),
         ...(opts.direct ? { direct: true } : {}),
         passthrough,
         cwd: target.cwd,
@@ -491,10 +544,41 @@ export function buildProgram(passthrough: string[]): Command {
   program
     .command('hook <event>', { hidden: true })
     .description(
-      'Claude Code hook entry point (session-start, stop, session-end, pre-tool-use, post-tool-use)',
+      'Claude Code hook entry point (session-start, stop, session-end, pre-tool-use, post-tool-use, user-prompt-submit)',
     )
     .option('--window <minutes>', 'repeat window for pre-tool-use')
+    .option('--model <model>', 'session model, for user-prompt-submit')
+    .option('--threshold <n>', 'confidence threshold, for user-prompt-submit')
+    .option('--tiers <quick,worker,deep>', 'models behind the tiers, for user-prompt-submit')
     .action(hookAction);
+
+  program
+    .command('route <prompt...>')
+    .description('show which model csr would start Claude Code with for this prompt, and why')
+    .option('-m, --model <model>', 'a manual override, as `csr -m` would take')
+    .option('--no-llm', 'rules only, even when routing.llmClassifier is on')
+    .option('--direct', 'run the LLM classifier without the proxy')
+    .option('--json', 'machine-readable output')
+    .action(
+      async (words: string[], opts: { model?: string; llm: boolean; direct?: boolean; json?: boolean }) => {
+        const app = ctx();
+        const { config } = app.loaded;
+        // Show what the classifier makes of it even when routing is off.
+        const preview = config.routing.enabled
+          ? app.loaded.config
+          : { ...config, routing: { ...config.routing, enabled: true } };
+        const { router } = createRouter(
+          { ...app, loaded: { ...app.loaded, config: preview } },
+          { direct: opts.direct, llm: opts.llm },
+        );
+        const decision = await router.route({ prompt: words.join(' '), override: opts.model });
+        process.stdout.write(
+          opts.json
+            ? `${JSON.stringify({ enabled: config.routing.enabled, ...decision }, null, 2)}\n`
+            : `${formatRouteDecision(decision, config.routing.enabled)}\n`,
+        );
+      },
+    );
 
   program
     .command('status')

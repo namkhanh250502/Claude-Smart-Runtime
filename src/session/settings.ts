@@ -16,6 +16,8 @@ export interface SessionSettingsInput {
   repeatWindowMinutes: number;
   /** Seconds Claude Code waits for one hook before giving up on it. */
   hookTimeoutSec?: number;
+  /** routing.perPromptHints: register UserPromptSubmit with what the hint compares against. */
+  promptHints?: { model: string; threshold: number; tiers: [string, string, string] } | undefined;
 }
 
 /**
@@ -40,6 +42,12 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
   };
   if (input.repeatWindowMinutes > 0) {
     hooks[HOOK_EVENTS['pre-tool-use']] = [{ matcher: TOOL_MATCHER, hooks: [cmd('pre-tool-use', windowArg)] }];
+  }
+  if (input.promptHints) {
+    const h = input.promptHints;
+    const args = ['--model', h.model, '--threshold', String(h.threshold), '--tiers', h.tiers.join(',')];
+    const extra = ` ${args.map(shellQuote).join(' ')}`;
+    hooks[HOOK_EVENTS['user-prompt-submit']] = [{ hooks: [cmd('user-prompt-submit', extra)] }];
   }
   return { hooks };
 }

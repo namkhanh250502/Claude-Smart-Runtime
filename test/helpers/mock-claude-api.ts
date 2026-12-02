@@ -14,6 +14,8 @@ export type Reply =
   | { kind: 'tool_use'; name: string; input: object }
   /** 429 with a spent 5h window (as Anthropic answers a quota rejection). */
   | { kind: 'quota-rejected' }
+  /** 529: the model is overloaded (Claude Code may switch to --fallback-model). */
+  | { kind: 'overloaded' }
   /** 200 and the first SSE events, then the connection is dropped. */
   | { kind: 'cut-after-header' };
 
@@ -83,6 +85,13 @@ export async function startMockClaudeApi(): Promise<MockClaudeApi> {
         'anthropic-ratelimit-unified-5h-utilization': '0.1',
         'anthropic-ratelimit-unified-7d-utilization': '0.2',
       };
+      if (reply.kind === 'overloaded') {
+        res.writeHead(529, { ...headers, 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({ type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } }),
+        );
+        return;
+      }
       if (reply.kind === 'quota-rejected') {
         res.writeHead(429, {
           ...headers,

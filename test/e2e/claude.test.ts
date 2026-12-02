@@ -140,6 +140,92 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
     expect(JSON.stringify(db.prepare('SELECT * FROM tool_ledger').all())).not.toContain('side-effect');
   });
 
+  describe('model routing (Phase 5)', () => {
+    const config = (section: string, yaml: string) =>
+      writeFileSync(join(e.csrHome, 'config', `${section}.yaml`), yaml);
+    const isClassifier = (req: { body: { tools?: unknown[] } }) =>
+      JSON.stringify(req.body.tools ?? []).includes('"StructuredOutput"');
+
+    it('starts on the routed model, and Claude Code falls back per models.fallbacks when it is unavailable (TEST #13)', async () => {
+      config('routing', 'enabled: true\n');
+      config('models', 'fallbacks: [sonnet]\n');
+      api.script = (_n, req) =>
+        /opus/.test(req.body.model ?? '') ? { kind: 'overloaded' } : { kind: 'text', text: 'designed it' };
+      const res = await csr(e, [
+        '--direct',
+        'Design the architecture for a multi-tenant billing system',
+        '--',
+        '-p',
+      ]);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('designed it');
+      expect(res.stderr).toMatch(/routed to opus: architecture, confidence [\d.]+ by rules/);
+      const models = api.mainRequests().map((r) => r.body.model ?? '');
+      expect(models[0]).toMatch(/opus/);
+      expect(models.at(-1)).toMatch(/sonnet/);
+      // L2: the tier subagents reached Claude Code.
+      expect(api.mainRequests()[0]!.text).toContain('csr-quick');
+      expect(api.mainRequests()[0]!.text).toContain('csr-deep');
+      const [s] = new SessionRegistry(openDb(join(e.csrHome, 'csr.db'))).list();
+      expect(s!.model).toBe('opus');
+    });
+
+    it('asks the LLM classifier only below the threshold, through claude -p, and caches its answer', async () => {
+      config('routing', 'enabled: true\nconfidenceThreshold: 0.99\nllmClassifier: { enabled: true }\n');
+      let classifierCalls = 0;
+      api.script = (_n, req) => {
+        if (isClassifier(req)) {
+          if (req.text.includes('tool_result')) return { kind: 'text', text: 'ok' };
+          classifierCalls++;
+          return {
+            kind: 'tool_use',
+            name: 'StructuredOutput',
+            input: { taskType: 'security_audit', complexity: 8, confidence: 0.95, reason: 'auth review' },
+          };
+        }
+        return { kind: 'text', text: 'session answer' };
+      };
+      const prompt = 'have a look at the login flow';
+      const first = await csr(e, ['--direct', prompt, '--', '-p']);
+      expect(first.code).toBe(0);
+      expect(first.stdout).toContain('session answer');
+      expect(first.stderr).toMatch(/routed to opus: security_audit, confidence 0.95 by llm/);
+      expect(classifierCalls).toBe(1);
+      const session = api.mainRequests().filter((r) => !isClassifier(r));
+      expect(session.at(-1)!.body.model).toMatch(/opus/);
+      // The classifier ran on haiku, with no tools of its own.
+      const cls = api.mainRequests().find(isClassifier)!;
+      expect(cls.body.model).toMatch(/haiku/);
+
+      const again = await csr(e, ['--direct', prompt, '--', '-p']);
+      expect(again.code).toBe(0);
+      expect(again.stderr).toMatch(/by llm/);
+      expect(classifierCalls).toBe(1);
+      // The cache holds a hash, not the prompt.
+      const rows = openDb(join(e.csrHome, 'csr.db')).prepare('SELECT * FROM route_cache').all();
+      expect(rows).toHaveLength(1);
+      expect(JSON.stringify(rows)).not.toContain('login flow');
+    });
+
+    it('with perPromptHints, tells the model when a prompt fits another tier (L3)', async () => {
+      config('routing', 'enabled: true\nperPromptHints: true\n');
+      api.script = () => ({ kind: 'text', text: 'ok' });
+      const res = await csr(e, [
+        '--direct',
+        '-m',
+        'haiku',
+        'Design the architecture for a real-time chat system',
+        '--',
+        '-p',
+      ]);
+      expect(res.code).toBe(0);
+      const req = api.mainRequests()[0]!;
+      expect(req.body.model).toMatch(/haiku/);
+      expect(req.text).toContain('csr: this request looks like architecture work');
+      expect(req.text).toContain('csr-deep');
+    });
+  });
+
   describe.skipIf(!hasVendoredTeamClaude)('through the TeamClaude proxy', () => {
     async function withPool() {
       symlinkSync(VENDOR_DIR, join(e.csrHome, 'vendor'));

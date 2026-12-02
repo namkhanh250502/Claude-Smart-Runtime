@@ -193,3 +193,60 @@ $ csr doctor   → ✔ csr.db ~/.csr/csr.db mode 600
 - #12: CSR không thấy lỗi stream sau header (nằm giữa TeamClaude và Claude Code); bằng chứng "không resend" là số request API nhận được. Ghi sự kiện lỗi stream để Phase 7 (usage/transcript).
 - E2E dùng `claude -p` (không tương tác). Phiên tương tác thật với account thật nên được thử tay một lần khi có account trong pool.
 - `currentAccount` của proxy là của cả proxy: `last_account` của session có thể sai khi nhiều session chạy song song trên nhiều account.
+
+## Phase 5 — Model Router ✅ (2026-12-02)
+
+TD-03 chuyển sang Accepted. Router **tắt mặc định** (`routing.enabled: false`): khi tắt, `csr` chạy như Phase 4.
+
+| Hạng mục | Kết quả |
+|---|---|
+| L1 — chọn model lúc khởi động | `csr "<prompt>"` ⇒ classifier ⇒ `--model`. Thứ tự: `-m`/`--model` (cả sau `--`) > `routing.taskOverrides` > `models.default` đặt ở project/env/CLI > classifier đủ tin cậy > `models.default` global > mặc định Claude Code. Tầng `quick/worker/deep` và alias đi qua `models.aliases`. In một dòng `csr: routed to opus: architecture, confidence 1.00 by rules → deep`; log chỉ ghi loại tác vụ/độ tin cậy, không ghi prompt |
+| Rule classifier | `src/router/rules.ts`: pattern có trọng số cho 7 loại tác vụ (EN + VI), viết không dấu và so với prompt đã bỏ dấu (`là gì` = `la gi`); tín hiệu stack trace, đường dẫn file, độ dài; từ khoá khó (race condition, deadlock, memory leak…) tăng độ phức tạp ⇒ debug khó lên tầng deep. `confidence = 0.6·margin(top1, top2) + 0.4·min(1, top1/6)`. `routing.rules` của người dùng (regex) cộng điểm mạnh và mang model riêng; regex hỏng bị bỏ qua |
+| LLM classifier (opt-in) | Chỉ khi rule < `confidenceThreshold`: `claude -p --model haiku --output-format json --json-schema … --tools "" --strict-mcp-config --disable-slash-commands --no-session-persistence --settings '{"disableAllHooks":true}'`, prompt qua stdin, qua proxy (env từ `ensureProxy`). Timeout (mặc định 8 s, trả về ngay cả khi process con còn giữ pipe), exit ≠ 0, output hỏng ⇒ bỏ qua, dùng default. Cache 7 ngày trong `csr.db` (migration 2, bảng `route_cache`, khoá sha256(model, prompt), không lưu prompt) |
+| `--fallback-model` | `models.fallbacks` (đã resolve alias, bỏ model chính, bỏ trùng) |
+| L2 — subagent | `--agents` với `csr-quick` (haiku), `csr-worker` (sonnet), `csr-deep` (opus) khi router bật (`routing.subagents: true`); không truyền nếu người dùng tự có `--agents` |
+| L3 — hint mỗi prompt (opt-in) | `routing.perPromptHints` ⇒ hook `UserPromptSubmit` (`csr hook user-prompt-submit --model … --threshold … --tiers …`): rule-only, chỉ khi prompt rõ ràng hợp tầng khác model của session ⇒ `additionalContext` gợi ý subagent / `/model`. Fail-open như các hook khác |
+| `csr route` | `csr route "<prompt>" [-m] [--json] [--no-llm] [--direct]` — xem trước quyết định (cả khi router đang tắt, có ghi chú) |
+
+### Kiểm chứng trên Claude Code 2.1.334 (mock API, không dùng account thật)
+- `--json-schema`: Claude Code thêm tool `StructuredOutput`; kết quả nằm ở `structured_output` của output JSON; prompt từ stdin được nhận.
+- `--fallback-model sonnet` với `--model opus`: mock trả 529 cho opus ⇒ Claude Code thử opus 3 lần rồi chuyển sonnet (exit 0, ~3 s); trả 404 ⇒ chuyển sonnet ngay.
+- Không dùng `--bare` cho classifier: `--bare` bỏ OAuth/Keychain, chỉ nhận `ANTHROPIC_API_KEY`.
+
+### Đo accuracy (rule-only)
+| Tập | Số prompt | Kết quả |
+|---|---|---|
+| Golden (`test/fixtures/router-golden.json`, viết cùng lúc với rule) | 112 (EN + VI, có/không dấu) | 112/112 = 100% loại tác vụ; 8 prompt dưới ngưỡng 0.7 (sẽ hỏi LLM nếu bật) |
+| Held-out (`test/fixtures/router-heldout.json`, một agent khác viết **không xem rule**) | 64 (8/loại, 4 EN + 4 VI) | **55/64 = 85.9% trước khi chỉnh rule**; sau khi mở rộng pattern chung (endpoint có path, field trong nháy, `convert … to`, `chuyển … sang`, secrets bị lộ, phân quyền, eli5): 63/64 = 98.4%. Còn sai: "Run the test suite and tell me which tests fail" ⇒ debug (mong đợi other) |
+
+Con số 85.9% là ước lượng trung thực hơn cho prompt thật; con số sau khi chỉnh đã nhìn thấy tập held-out.
+
+### Lỗi phát hiện nhờ test và đã sửa
+- Runner LLM chờ `close` sau `SIGKILL` ⇒ treo nếu process con của `claude` còn giữ stdout. Sửa: trả về ngay khi hết giờ và đóng pipe.
+- Câu trả lời LLM bị so với chính `confidenceThreshold` (vd. 0.95 < 0.99) nên bị bỏ. Sửa: ngưỡng chỉ quyết định có hỏi LLM; câu trả lời được dùng khi LLM tự tin ≥ 0.5.
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 13 passed (13) · Tests 123 passed (123)  (~50 s, gồm e2e, không test nào skip)
+$ CSR_ROUTING_ENABLED=1 csr route "Có race condition khi 2 request cùng cập nhật tồn kho"
+model:      opus
+decided by: rules — debug, confidence 0.77 by rules → deep
+task:       debug (complexity 8/10, confidence 0.77, rules)
+$ CSR_ROUTING_ENABLED=1 csr route "Run the test suite"
+model:      Claude Code's default
+decided by: default — Claude Code's default (other, confidence 0.75 by rules: no model preference)
+```
+
+| Test | TEST_PLAN | Loại | Kết quả |
+|---|---|---|---|
+| Golden ≥ 100 prompt, accuracy ≥ 85% rule-only (cả loại tác vụ và tầng); held-out ≥ 85% | DoD | Unit | ✅ |
+| Đếm lời gọi LLM qua toàn bộ golden set: chỉ gọi đúng các prompt có confidence < ngưỡng (8/112), không gọi khi ≥ ngưỡng | DoD | Unit (runner giả đếm lời gọi) | ✅ |
+| Router `--model opus` (kiến trúc), mock trả 529 cho opus ⇒ Claude Code chuyển sang `sonnet` từ `models.fallbacks`; request có `csr-quick`/`csr-deep`; registry ghi model `opus` | #13 | E2E (Claude Code thật) | ✅ |
+| Rule dưới ngưỡng ⇒ `claude -p` classifier thật (haiku, tool `StructuredOutput`) ⇒ session chạy opus; lần 2 cùng prompt lấy từ cache (không gọi lại); `route_cache` không chứa prompt | — | E2E | ✅ |
+| `perPromptHints` + `-m haiku` + prompt kiến trúc ⇒ model nhận gợi ý `csr-deep` | — | E2E | ✅ |
+| Thứ tự policy; alias/tầng; fallback bỏ model chính; fail-open (timeout, exit 1, output hỏng, taskType lạ); LLM tự thấy không chắc ⇒ bỏ qua; cache hết hạn; runner kill khi hết giờ | — | Unit | ✅ |
+
+### Giới hạn (ghi rõ)
+- Router chỉ chọn model lúc khởi động `csr "<prompt>"`. `csr` không có prompt (gõ prompt trong giao diện) dùng `models.default`; nếu muốn chọn model theo prompt khi đó thì L3 hint chỉ gợi ý.
+- Hint L3 so với model lúc khởi động: nếu người dùng đổi `/model` giữa session, hint không biết. Hint chỉ dùng rule có sẵn (hook không nạp config nên không có `routing.rules` của người dùng).
+- Chưa đo trên prompt thật của người dùng; rule nên được tinh chỉnh dần (`csr route --json` cho điểm từng loại).

@@ -44,17 +44,22 @@ Priority từng account đặt bằng `csr accounts priority <tên> <n>` (khoá 
 |---|---|---|
 | `default` | `null` | Model truyền `--model` khi không có gì khác quyết định; `null` = để Claude Code tự chọn. Env: `CSR_DEFAULT_MODEL` |
 | `fallbacks` | `[]` (≤3) | Truyền `--fallback-model` (bỏ model trùng với model chính) |
-| `aliases` | `quick: haiku, worker: sonnet, deep: opus` | Tên tầng dùng cho subagent (Phase 5) |
+| `aliases` | `quick: haiku, worker: sonnet, deep: opus` | Tên tầng/alias → model. Router và subagent dùng tầng `quick`/`worker`/`deep`; `csr -m deep` cũng được. Đổi `deep: fable` để tầng mạnh nhất dùng model khác |
 
 ## routing.yaml (Phase 5)
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
 | `enabled` | `false` | Bật Model Router. Env: `CSR_ROUTING_ENABLED=1` |
-| `confidenceThreshold` | `0.7` | Dưới ngưỡng thì dùng LLM classifier (nếu bật) hoặc default |
-| `perPromptHints` | `false` | Hook `UserPromptSubmit` gợi ý model/subagent |
-| `llmClassifier.{enabled,model,timeoutMs}` | `false, haiku, 8000` | Classifier LLM qua `claude -p` |
-| `rules[]` | `[]` | `{taskType, match[], model, maxPromptChars?}` |
-| `taskOverrides` | `{}` | `taskType: model` |
+| `confidenceThreshold` | `0.7` | Độ tin cậy tối thiểu của rule để dùng kết quả; thấp hơn ⇒ hỏi LLM classifier (nếu bật), không thì `models.default` |
+| `perPromptHints` | `false` | Hook `UserPromptSubmit`: mỗi prompt được phân loại bằng rule; nếu rõ ràng hợp tầng khác model của session, model nhận gợi ý giao cho subagent `csr-*` (hoặc nhắc người dùng `/model`). Chỉ gợi ý, không đổi model |
+| `subagents` | `true` | Khi router bật: truyền `claude --agents` với `csr-quick`/`csr-worker`/`csr-deep` (model theo `models.aliases`). Bỏ qua nếu bạn tự truyền `--agents` sau `--` |
+| `llmClassifier.{enabled,model,timeoutMs}` | `false, haiku, 8000` | Chỉ khi rule dưới ngưỡng: chạy `claude -p --model <model>` (structured output, không tool, không hook, không MCP, không lưu transcript) **qua proxy**. Prompt đi qua stdin. Kết quả LLM được dùng khi chính nó tự tin ≥ 0.5. Cache 7 ngày trong `csr.db` (bảng `route_cache`, khoá là sha256, không lưu prompt). Timeout/lỗi ⇒ bỏ qua, dùng default |
+| `rules[]` | `[]` | `{taskType, match[], model, maxPromptChars?}` — `match` là regex (không phân biệt hoa thường, so với cả bản có dấu và không dấu). Khớp ⇒ cộng điểm mạnh cho `taskType` và dùng `model` của rule |
+| `taskOverrides` | `{}` | `taskType: model` — thay model cho một loại tác vụ (khi phân loại đủ tin cậy) |
+
+**Thứ tự quyết định** (cái đầu tiên áp dụng thắng): `-m`/`--model` > `taskOverrides` > `models.default` đặt ở project/env/CLI > classifier (đủ tin cậy) > `models.default` global > mặc định của Claude Code.
+Loại tác vụ → tầng: `concept_explain` → quick · `code_read`, `crud`, `refactor`, `debug` → worker (debug có độ phức tạp ≥ 7, ví dụ race condition/deadlock/memory leak → deep) · `architecture`, `security_audit` → deep · `other` → `models.default`.
+Router chỉ quyết định lúc khởi động `csr "<prompt>"`; `csr` không có prompt dùng `models.default`; `csr resume` giữ model cũ. Xem trước: `csr route "<prompt>" [--json] [--no-llm]`.
 
 ## context.yaml (Phase 6)
 | Key | Mặc định | Ý nghĩa |

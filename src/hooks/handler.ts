@@ -1,3 +1,4 @@
+import { promptHint, type HintOptions } from '../router/hints.js';
 import type { ToolLedger } from '../session/ledger.js';
 import { DEFAULT_WATCHED_TOOLS } from '../session/ledger.js';
 import type { SessionRegistry } from '../session/registry.js';
@@ -9,6 +10,7 @@ export const HOOK_EVENTS = {
   'session-end': 'SessionEnd',
   'pre-tool-use': 'PreToolUse',
   'post-tool-use': 'PostToolUse',
+  'user-prompt-submit': 'UserPromptSubmit',
 } as const;
 export type HookName = keyof typeof HOOK_EVENTS;
 
@@ -22,6 +24,7 @@ export interface HookInput {
   tool_name?: string;
   tool_input?: unknown;
   tool_use_id?: string;
+  prompt?: string;
 }
 
 export interface HookDeps {
@@ -31,6 +34,8 @@ export interface HookDeps {
   csrSessionId?: string;
   /** How far back a repeated call counts (ms). */
   repeatWindowMs: number;
+  /** routing.perPromptHints: what the user-prompt-submit hook compares against. */
+  promptHints?: HintOptions;
   now?: () => number;
 }
 
@@ -83,6 +88,17 @@ export function handleHook(name: HookName, input: HookInput, deps: HookDeps): Ho
       if (!tool || !DEFAULT_WATCHED_TOOLS.test(tool)) return { stdout: '' };
       ledger.record(sid, tool, input.tool_input, input.tool_use_id ?? null);
       return { stdout: '' };
+    }
+    case 'user-prompt-submit': {
+      if (!deps.promptHints || typeof input.prompt !== 'string') return { stdout: '' };
+      const hint = promptHint(input.prompt, deps.promptHints);
+      if (!hint) return { stdout: '' };
+      return {
+        stdout: JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: hint },
+        }),
+        note: 'route hint',
+      };
     }
     case 'pre-tool-use': {
       const tool = input.tool_name;

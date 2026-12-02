@@ -22,7 +22,8 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 - Phase 2 (quản lý account: `csr accounts …`) ✅ phần tự động; ⏳ còn kiểm chứng với ≥2 account thật (người dùng tự đăng nhập trên trình duyệt).
 - Phase 3 (rotation settings, `csr quota`/`status`, switch events) ✅ với mock.
 - Phase 4 (session registry SQLite, `csr resume`/`sessions`, hooks, tool ledger) ✅ — e2e với Claude Code thật qua upstream giả lập.
-- Tiếp theo: 5/6/7 (router, context, usage; độc lập) → 8 (CLI hoàn chỉnh, uninstall).
+- Phase 5 (model router: rule VI/EN + LLM classifier opt-in qua `claude -p`, `--fallback-model`, subagent `csr-*`, hint `UserPromptSubmit`, `csr route`) ✅.
+- Tiếp theo: 6/7 (context, usage; độc lập) → 8 (CLI hoàn chỉnh, uninstall).
 - Luôn kiểm tra `docs/PROGRESS.md` để biết trạng thái mới nhất trước khi bắt đầu phase mới.
 
 ## Cấu trúc code
@@ -47,10 +48,15 @@ src/
   session/settings.ts          # sinh ~/.csr/sessions/<id>/settings.json (hooks), shellQuote
   session/transcript.ts        # tìm JSONL của Claude Code (chỉ đọc)
   hooks/handler.ts             # xử lý `csr hook <event>`; fail-open
+  router/rules.ts              # classifier rule có trọng số (pattern viết không dấu, so với prompt đã fold)
+  router/llm.ts                # LLM classifier: `claude -p --json-schema`, runner inject được, cache route_cache
+  router/router.ts             # policy: override > taskOverrides > default project > classifier > default
+  router/{agents,hints,launch}.ts # subagent csr-quick/worker/deep, hint UserPromptSubmit, nối vào lần chạy
   launcher/launcher.ts         # spawn claude, stdio inherit, env proxy, exit code
   doctor/doctor.ts             # kiểm tra môi trường (chỉ đọc)
   logging/{logger,redact}.ts   # pino → ~/.csr/logs, redaction token
   paths.ts, errors.ts, version.ts
+test/fixtures/router-*.json    # golden set (112) + held-out (64, viết độc lập với rule): accuracy ≥ 85%
 test/unit/                     # không cần TeamClaude
 test/integration/              # TeamClaude thật + mock upstream (test/helpers), token giả, chỉ 127.0.0.1
 ```

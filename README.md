@@ -12,7 +12,10 @@ csr -- --resume <session-id> # mọi tham số sau -- được chuyển thẳng 
 csr --direct                 # chạy claude trực tiếp, không qua proxy
 csr resume                   # mở lại session gần nhất ở thư mục này (hoặc: csr resume <id|tên>, --last)
 csr sessions [--all]         # danh sách session: trạng thái, số lượt, model, account
+csr route "<prompt>"         # xem csr sẽ chọn model nào cho prompt này và vì sao (--json)
 ```
+
+**Model Router** (tắt mặc định; bật bằng `routing.enabled: true` hoặc `CSR_ROUTING_ENABLED=1`): với `csr "<prompt>"`, CSR phân loại prompt đầu tiên (rule tiếng Việt + tiếng Anh, có thể nhờ thêm LLM nếu bật) rồi chọn `--model` lúc khởi động, ví dụ giải thích khái niệm → haiku, CRUD/refactor/debug thường → sonnet, kiến trúc/bảo mật/bug khó → opus. `-m` luôn thắng. Model chỉ được chọn lúc khởi động, không đổi giữa session. Khi router bật, Claude Code còn có thêm 3 subagent `csr-quick`/`csr-worker`/`csr-deep` để tự giao việc dễ hoặc khó cho đúng model. `models.fallbacks` được truyền thành `--fallback-model` khi model chính quá tải hoặc không dùng được.
 
 Mỗi lần chạy, `csr` cấp một session ID cho Claude Code và ghi vào `~/.csr/csr.db`, nên `csr resume` mở lại đúng hội thoại trong đúng thư mục. Hook của CSR được nạp riêng cho lần chạy đó (`claude --settings …`), không sửa `~/.claude`; hook của bạn vẫn chạy bình thường. Khi model định chạy lại đúng một lệnh có side effect (ví dụ cùng lệnh Bash) trong cùng session, CSR nhắc model kiểm tra kết quả lần trước — không chặn lệnh.
 

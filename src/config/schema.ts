@@ -101,6 +101,8 @@ export const routingSchema = z
     enabled: z.boolean().default(false),
     confidenceThreshold: z.number().min(0).max(1).default(0.7),
     perPromptHints: z.boolean().default(false),
+    /** With routing on: pass the csr-quick/worker/deep subagents with `claude --agents`. */
+    subagents: z.boolean().default(true),
     llmClassifier: z
       .object({
         enabled: z.boolean().default(false),

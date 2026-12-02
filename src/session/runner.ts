@@ -43,6 +43,8 @@ export interface RunOptions {
   resume?: CsrSession;
   cwd: string;
   warn: (msg: string) => void;
+  /** routing.perPromptHints: register the UserPromptSubmit hook. */
+  promptHints?: { model: string; threshold: number; tiers: [string, string, string] } | undefined;
 }
 
 async function proxyEnvFor(app: AppContext, direct: boolean | undefined, warn: (m: string) => void) {
@@ -95,6 +97,7 @@ export async function runClaudeSession(app: AppContext, opts: RunOptions): Promi
     const settings = buildSessionSettings({
       csrCommand: csrArgv(),
       repeatWindowMinutes: config.runtime.repeatWarnMinutes,
+      promptHints: opts.promptHints,
     });
     const path = writeSessionSettings(
       app.paths.sessionsDir,
