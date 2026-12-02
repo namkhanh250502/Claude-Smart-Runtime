@@ -14,10 +14,13 @@ import { formatQuotaTable, quotaRows, quotaSchema } from '../quota/quota.js';
 import { currentAccountName, SwitchEventLog, type SwitchEvent } from '../quota/switch-events.js';
 import { handleHook, HOOK_EVENTS, type HookInput, type HookName } from '../hooks/handler.js';
 import { createLogger, silentLogger, type Logger } from '../logging/logger.js';
+import { contextReport } from '../optimizer/doctor-context.js';
+import { CompactLog, ReadLog } from '../optimizer/logs.js';
+import { renderStatusLine } from '../optimizer/statusline.js';
 import { resolveCsrPaths } from '../paths.js';
 import { ToolLedger } from '../session/ledger.js';
 import { SessionRegistry, type CsrSession } from '../session/registry.js';
-import { resolveResumeTarget, runClaudeSession } from '../session/runner.js';
+import { resolveResumeTarget, runClaudeSession, type RunOptions } from '../session/runner.js';
 import { createRouter, routeLaunch } from '../router/launch.js';
 import { parseTiers, type HintOptions } from '../router/hints.js';
 import type { RouteDecision } from '../router/router.js';
@@ -131,6 +134,35 @@ async function confirm(question: string): Promise<boolean> {
   return /^y(es)?$/i.test(answer.trim());
 }
 
+/**
+ * Asked when the pool is empty and a person is at the terminal, so a first
+ * run does not just stop with an error. Not asked under pipes or scripts.
+ */
+function noAccountsPrompt(app: AppContext): RunOptions['onNoAccounts'] {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) return undefined;
+  return async () => {
+    process.stderr.write(
+      'csr: there is no Claude account in the pool yet.\n' +
+        '  [a] add one now (sign in through your browser), then start Claude Code\n' +
+        '  [d] start Claude Code directly this time (your own login, no account rotation)\n' +
+        '  [q] quit\n',
+    );
+    const rl = createInterface({ input: process.stdin, output: process.stderr });
+    let answer: string;
+    try {
+      answer = (await rl.question('Choose [a/d/Q]: ')).trim().toLowerCase();
+    } finally {
+      rl.close();
+    }
+    if (answer === 'a' || answer === 'add') {
+      reportChange(await app.accounts.add());
+      return 'added';
+    }
+    if (answer === 'd' || answer === 'direct') return 'direct';
+    return 'quit';
+  };
+}
+
 async function runAction(
   promptWords: string[],
   opts: { model?: string; direct?: boolean },
@@ -157,6 +189,7 @@ async function runAction(
     cwd: process.cwd(),
     warn: (m) => printWarnings([m]),
     promptHints,
+    onNoAccounts: noAccountsPrompt(app),
   });
   process.exitCode = exitCodeOf(result);
 }
@@ -221,7 +254,15 @@ async function readStdin(timeoutMs: number): Promise<string> {
  */
 async function hookAction(
   name: string,
-  opts: { window?: string; model?: string; threshold?: string; tiers?: string },
+  opts: {
+    window?: string;
+    model?: string;
+    threshold?: string;
+    tiers?: string;
+    anchorsMax?: string;
+    readKb?: string;
+    template?: string;
+  },
 ) {
   let logger: Logger = silentLogger();
   try {
@@ -242,6 +283,18 @@ async function hookAction(
         ...(process.env.CSR_SESSION_ID ? { csrSessionId: process.env.CSR_SESSION_ID } : {}),
         repeatWindowMs: Math.max(0, Number(opts.window ?? 30)) * 60_000,
         ...hintOptions(opts),
+        ...(opts.anchorsMax !== undefined
+          ? {
+              optimizer: {
+                sessionsDir: paths.sessionsDir,
+                compactLog: new CompactLog(db),
+                readLog: new ReadLog(db),
+                template: opts.template,
+                anchorsMaxChars: Math.max(0, Number(opts.anchorsMax) || 4000),
+                readAdvisoryKB: Math.max(0, Number(opts.readKb) || 0),
+              },
+            }
+          : {}),
       });
       if (res.stdout) process.stdout.write(`${res.stdout}\n`);
       logger.debug({ hook: name, session: input.session_id, note: res.note }, 'hook');
@@ -304,7 +357,7 @@ export function buildProgram(passthrough: string[]): Command {
       await runAction(prompt, opts, passthrough);
     });
 
-  program
+  const doctor = program
     .command('doctor')
     .description('check the environment (read-only)')
     .option('--json', 'machine-readable output')
@@ -313,6 +366,38 @@ export function buildProgram(passthrough: string[]): Command {
       const checks = await runDoctor({ config: app.loaded.config, paths: app.paths, adapter: app.adapter });
       process.stdout.write(opts.json ? `${JSON.stringify(checks, null, 2)}\n` : `${formatChecks(checks)}\n`);
       if (checks.some((c) => c.status === 'fail')) process.exitCode = 1;
+    });
+  doctor
+    .command('context')
+    .description(
+      'what Claude Code loads into every request here (CLAUDE.md, MCP, skills), and past compactions',
+    )
+    .option('--json', 'machine-readable output')
+    .action((opts: { json?: boolean }) => {
+      const app = ctx();
+      const checks = contextReport({
+        cwd: process.cwd(),
+        claudeMdWarnBytes: app.loaded.config.context.claudeMdWarnBytes,
+        compactions: new CompactLog(app.db()).list({ limit: 10 }),
+      });
+      process.stdout.write(opts.json ? `${JSON.stringify(checks, null, 2)}\n` : `${formatChecks(checks)}\n`);
+    });
+
+  program
+    .command('statusline', { hidden: true })
+    .description('status line for Claude Code (reads its JSON on stdin; context.statusLine)')
+    .option('--suggest-pct <n>', 'suggest /compact from this context %', '70')
+    .action(async (opts: { suggestPct: string }) => {
+      // Fail-open, like the hooks: always print a line and exit 0.
+      let line = 'csr';
+      try {
+        const raw = await readStdin(2000);
+        line = renderStatusLine(raw.trim() ? JSON.parse(raw) : {}, Number(opts.suggestPct) || 70);
+      } catch {
+        /* keep the bare line */
+      }
+      process.stdout.write(`${line}\n`);
+      process.exitCode = 0;
     });
 
   const config = program.command('config').description('inspect configuration');
@@ -513,6 +598,7 @@ export function buildProgram(passthrough: string[]): Command {
         resume: target,
         model: decision.model,
         promptHints,
+        onNoAccounts: noAccountsPrompt(app),
         buildArgs: (model) => buildClaudeArgs({ model, fallbacks: decision.fallbacks, passthrough, agents }),
         ...(opts.direct ? { direct: true } : {}),
         passthrough,
@@ -544,12 +630,15 @@ export function buildProgram(passthrough: string[]): Command {
   program
     .command('hook <event>', { hidden: true })
     .description(
-      'Claude Code hook entry point (session-start, stop, session-end, pre-tool-use, post-tool-use, user-prompt-submit)',
+      'Claude Code hook entry point (session-start, stop, session-end, pre-tool-use, post-tool-use, user-prompt-submit, pre-compact, post-compact)',
     )
     .option('--window <minutes>', 'repeat window for pre-tool-use')
     .option('--model <model>', 'session model, for user-prompt-submit')
     .option('--threshold <n>', 'confidence threshold, for user-prompt-submit')
     .option('--tiers <quick,worker,deep>', 'models behind the tiers, for user-prompt-submit')
+    .option('--anchors-max <chars>', 'context optimizer on: anchors size limit')
+    .option('--read-kb <kb>', 'large-Read advisory threshold (0 = off)')
+    .option('--template <path>', 'PreCompact template: default or a file')
     .action(hookAction);
 
   program

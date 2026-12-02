@@ -19,12 +19,15 @@ csr route "<prompt>"         # xem csr sẽ chọn model nào cho prompt này v�
 
 Mỗi lần chạy, `csr` cấp một session ID cho Claude Code và ghi vào `~/.csr/csr.db`, nên `csr resume` mở lại đúng hội thoại trong đúng thư mục. Hook của CSR được nạp riêng cho lần chạy đó (`claude --settings …`), không sửa `~/.claude`; hook của bạn vẫn chạy bình thường. Khi model định chạy lại đúng một lệnh có side effect (ví dụ cùng lệnh Bash) trong cùng session, CSR nhắc model kiểm tra kết quả lần trước — không chặn lệnh.
 
+**Context**: khi Claude Code compact hội thoại (tự động hoặc `/compact`), CSR thêm vào yêu cầu tóm tắt một khung 10 mục (yêu cầu nguyên văn, quyết định, file đã sửa, lỗi…) cùng các "anchor" trích từ transcript: những yêu cầu gần nhất của bạn, file đã sửa/đọc, lỗi tool gần nhất. Sau auto-compact, anchors được đưa lại vào context. `context.autoCompactPct` đặt ngưỡng auto-compact; `context.statusLine: true` hiện % context và gợi ý `/compact` trên status line (thay status line của bạn trong lần chạy đó).
+
 Kiểm tra và điều khiển:
 
 ```bash
 csr status              # proxy, account đang dùng, thiết lập rotation, các lần đổi account gần đây
 csr quota               # quota 5h / 7d / 7d Sonnet và thời điểm reset của từng account
 csr doctor              # kiểm tra môi trường (node, claude, teamclaude, quyền file)
+csr doctor context      # những gì nạp vào mọi request ở đây (CLAUDE.md, MCP, skills) và token trước/sau các lần compact
 csr proxy start | stop | restart
 csr proxy sync          # áp thiết lập rotation trong accounts.yaml cho TeamClaude (--dry-run để xem trước)
 csr proxy logs          # xem log proxy

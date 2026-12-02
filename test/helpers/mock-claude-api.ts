@@ -118,7 +118,8 @@ export async function startMockClaudeApi(): Promise<MockClaudeApi> {
         model,
         content: [],
         stop_reason: null,
-        usage: { input_tokens: 5, output_tokens: 0 },
+        // A stand-in that grows with the conversation (messages only), so a compaction shows up in it.
+        usage: { input_tokens: Math.ceil(JSON.stringify(body.messages ?? []).length / 4), output_tokens: 0 },
       };
       if (!body.stream) {
         res.writeHead(200, { ...headers, 'content-type': 'application/json' });

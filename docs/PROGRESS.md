@@ -250,3 +250,55 @@ decided by: default — Claude Code's default (other, confidence 0.75 by rules: 
 - Router chỉ chọn model lúc khởi động `csr "<prompt>"`. `csr` không có prompt (gõ prompt trong giao diện) dùng `models.default`; nếu muốn chọn model theo prompt khi đó thì L3 hint chỉ gợi ý.
 - Hint L3 so với model lúc khởi động: nếu người dùng đổi `/model` giữa session, hint không biết. Hint chỉ dùng rule có sẵn (hook không nạp config nên không có `routing.rules` của người dùng).
 - Chưa đo trên prompt thật của người dùng; rule nên được tinh chỉnh dần (`csr route --json` cho điểm từng loại).
+
+## Phase 6 — Context Optimizer ✅ (Claude Code thật + mock API, 2026-12-02) · ⏳ đo token trên session thật
+
+Ưu tiên compact native của Claude Code; CSR chỉ thêm hướng dẫn và dữ kiện qua hook, không sửa transcript, không tự tóm tắt.
+
+| Hạng mục | Kết quả |
+|---|---|
+| PreCompact template | `csr hook pre-compact` in template 10 mục (theo Hermes) + anchors, tổng ≤ 10 000 ký tự; Claude Code thêm vào prompt tóm tắt. `context.preCompactTemplate` = `default` hoặc file của người dùng (đọc lỗi ⇒ default) |
+| Anchors | `src/optimizer/anchors.ts` đọc phần cuối transcript (≤ 4 MB, đọc phòng thủ, dòng hỏng bỏ qua): 6 yêu cầu gần nhất của người dùng (bỏ `isMeta`, lệnh `/…`, tóm tắt compact), file đã sửa (Write/Edit/MultiEdit/NotebookEdit), file đã đọc, 5 lỗi tool gần nhất; mọi chuỗi qua `redactString`. Cắt theo `anchorsMaxChars`, bỏ file đã đọc trước. Lưu `~/.csr/sessions/<id>/anchors.md` (600) |
+| Re-inject | `SessionStart` `source=compact` ⇒ `additionalContext` = anchors, **chỉ sau auto-compact** (xem phát hiện bên dưới) |
+| Đo token trước/sau | Bảng `compact_events` (migration 3): `tokens_before` = context (input + cache read + cache write) của reply cuối trước compact; `tokens_after` = reply đầu tiên sau compact, điền ở hook `Stop`; `summary_chars` từ `PostCompact.compact_summary`. Xem bằng `csr doctor context` |
+| `autoCompactPct` | Truyền `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` cho lần chạy |
+| Statusline (opt-in) | `context.statusLine: true` ⇒ `--settings` có `statusLine: csr statusline --suggest-pct N`: `csr · Opus · ctx 73% · /compact suggested · 5h 41%`. Fail-open (luôn in một dòng, exit 0). Tắt mặc định vì thay status line của người dùng |
+| Advisory Read lớn (opt-in) | `largeReadAdvisoryKB > 0` ⇒ hook PreToolUse/PostToolUse `Read`: đọc lại **toàn bộ** cùng file ≥ ngưỡng, mtime không đổi, chưa compact từ lần đọc trước ⇒ nhắc dùng nội dung đã có hoặc `offset/limit`. Không chặn. `read_log` chỉ lưu sha256 đường dẫn |
+| `csr doctor context` | Chỉ đọc: kích thước CLAUDE.md (global, từ `/` tới cwd: `CLAUDE.md`, `CLAUDE.local.md`, `.claude/CLAUDE.md`), tên MCP server trong `.mcp.json` của project (không in cấu hình — có thể chứa secret), số skills/agents, 10 lần compact gần nhất. Không đọc `~/.claude.json` nên MCP user-scope/plugin không được đếm (có ghi trong output). Không ước lượng token từ byte |
+
+### Kiểm chứng trên Claude Code 2.1.334 (mock API, HOME tạm, không dùng account thật)
+- PreCompact stdout được đưa vào request tóm tắt (request chứa "Task snapshot" và yêu cầu nguyên văn "never touch the billing module").
+- **Phát hiện:** sau `/compact` thủ công, Claude Code giữ output của hook PreCompact (template + anchors) trong context dưới dạng `<local-command-stdout>`. Nếu SessionStart(compact) inject thêm thì anchors bị lặp ⇒ CSR chỉ re-inject sau auto-compact. Test e2e kiểm tra anchors xuất hiện **đúng một lần** trong request sau compact ở cả hai trường hợp.
+- `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=1`: debug log của Claude Code ghi `autocompact: … level=compact` rồi `PreCompact:auto` → `SessionStart:compact` → `PostCompact:auto`. Đối chứng không đặt `autoCompactPct`: `level=ok`, không compact. Auto-compact chạy giữa hai request của một turn (sau tool call).
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 14 passed (14) · Tests 146 passed (146)  (gồm integration + e2e, không test nào skip)
+[e2e] manual compaction: 26716 → 3522 tokens (mock usage), anchors 254 chars, summary 32 chars
+[e2e] auto compaction: 26711 → 3083 tokens (mock usage), anchors 233 chars, summary 32 chars
+$ csr doctor context        (trong repo này)
+✔ CLAUDE.md        CLAUDE.md 8.5 KB
+✔ CLAUDE.md total  8.5 KB in 1 file(s), sent with every request; @imports inside them are not counted
+· mcp (project)    no .mcp.json
+· mcp (user)       not counted: they live in ~/.claude.json, which csr does not read (see `/context` in Claude Code)
+· skills           4 (user + project; only their descriptions load up front; plugins not counted)
+$ echo '{"model":{"display_name":"Opus"},"context_window":{"used_percentage":73.2},"rate_limits":{"five_hour":{"used_percentage":41}}}' | csr statusline --suggest-pct 70
+csr · Opus · ctx 73% · /compact suggested · 5h 41%
+```
+Số token ở e2e là của mock (độ dài `messages`/4), chỉ chứng minh cơ chế đo, không phải số đo thật.
+
+| Test | TEST_PLAN | Loại | Kết quả |
+|---|---|---|---|
+| `/compact` thủ công: request tóm tắt có template + anchors; request sau compact có anchors đúng một lần, không re-inject; `compact_events` có trigger `manual`, anchors/summary/token trước > sau; `csr doctor context` liệt kê lần compact | #14, #15 | E2E (Claude Code thật) | ✅ |
+| Auto-compact với `autoCompactPct: 1`: PreCompact:auto chạy, request sau compact có anchors re-inject đúng một lần; token trước > sau | #14, #15 | E2E | ✅ |
+| Trích anchors (bỏ meta/lệnh, file sửa/đọc, lỗi, usage), không lộ `sk-ant`; cắt theo giới hạn; đọc phần cuối file; template ≤ 10 000 ký tự; template file/lỗi ⇒ default | — | Unit | ✅ |
+| Hook pre/post-compact/session-start/stop; manual không re-inject; transcript thiếu ⇒ chỉ in template; id không an toàn làm tên thư mục bị từ chối | — | Unit | ✅ |
+| Advisory Read: lần đầu im lặng, đọc lại cùng file nhắc, `offset/limit` không nhắc, file đổi không nhắc, sau compact không nhắc, file nhỏ bỏ qua; `read_log` không chứa đường dẫn | — | Unit | ✅ |
+| Settings: PreCompact/PostCompact kèm tham số, hook `Read` chỉ khi bật advisory, statusLine chỉ khi bật; `compactHooks: false` ⇒ không đăng ký | — | Unit | ✅ |
+| `doctor context`: kích thước + cảnh báo CLAUDE.md, tên MCP không lộ giá trị env, đếm skills/agents, % giảm token | — | Unit | ✅ |
+
+### Giới hạn (ghi rõ)
+- ⏳ DoD "đo token trước/sau compact trên 3 session thật" cần dùng account thật: sau khi bạn compact vài session bằng `csr`, chạy `csr doctor context` để xem số đo (lấy từ `usage` trong transcript, không ước lượng).
+- Việc Claude Code giữ output PreCompact sau `/compact` thủ công là hành vi quan sát được trên 2.1.334, không phải hợp đồng; nếu phiên bản sau đổi, anchors sẽ không còn sau compact thủ công (chỉ còn trong bản tóm tắt).
+- Anchors dựa trên định dạng transcript nội bộ của Claude Code; đổi định dạng ⇒ anchors rỗng, compact vẫn chạy bình thường (fail-open).
+- Hook không nạp config: template, giới hạn anchors và ngưỡng Read đi theo tham số lệnh hook trong `settings.json` của lần chạy.

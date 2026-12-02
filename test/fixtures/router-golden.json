@@ -67,14 +67,23 @@
   { "task": "refactor", "prompt": "Dọn dẹp code thừa trong module báo cáo" },
 
   { "task": "debug", "prompt": "Fix the failing test in auth.spec.ts" },
-  { "task": "debug", "prompt": "TypeError: Cannot read properties of undefined (reading 'map') in ProductList" },
+  {
+    "task": "debug",
+    "prompt": "TypeError: Cannot read properties of undefined (reading 'map') in ProductList"
+  },
   { "task": "debug", "prompt": "The login page is broken after the last deploy" },
   { "task": "debug", "prompt": "Why does this endpoint return 500 when the cart is empty?" },
   { "task": "debug", "prompt": "Build fails with 'module not found' error" },
   { "task": "debug", "prompt": "Debug why the cron job isn't running" },
   { "task": "debug", "prompt": "The app crashes on startup with a segfault" },
-  { "task": "debug", "prompt": "There's a race condition when two workers update the same order, find and fix it" },
-  { "task": "debug", "prompt": "We have a memory leak in the websocket server that shows up after a few hours" },
+  {
+    "task": "debug",
+    "prompt": "There's a race condition when two workers update the same order, find and fix it"
+  },
+  {
+    "task": "debug",
+    "prompt": "We have a memory leak in the websocket server that shows up after a few hours"
+  },
   { "task": "debug", "prompt": "Intermittent deadlock in the job queue under load" },
   { "task": "debug", "prompt": "fix this bug: the total price is off by one cent" },
   { "task": "debug", "prompt": "Sửa lỗi không đăng nhập được bằng Google" },
@@ -90,7 +99,10 @@
   { "task": "architecture", "prompt": "How should we scale the notification service to 1M users per day?" },
   { "task": "architecture", "prompt": "Propose a system design for real-time chat with message history" },
   { "task": "architecture", "prompt": "What are the trade-offs of event sourcing for our order domain?" },
-  { "task": "architecture", "prompt": "Which database should we use for time-series metrics, and how to shard it?" },
+  {
+    "task": "architecture",
+    "prompt": "Which database should we use for time-series metrics, and how to shard it?"
+  },
   { "task": "architecture", "prompt": "Plan a migration strategy from REST to an event-driven architecture" },
   { "task": "architecture", "prompt": "Thiết kế kiến trúc cho hệ thống đặt vé có tải cao" },
   { "task": "architecture", "prompt": "Nên chia hệ thống thành microservice như thế nào?" },

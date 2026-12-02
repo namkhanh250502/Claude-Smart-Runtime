@@ -1,10 +1,13 @@
 import { existsSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { AppContext } from '../context.js';
-import { ProxyUnavailableError } from '../errors.js';
+import { NoAccountsError, ProxyUnavailableError } from '../errors.js';
+import type { ContextConfig } from '../config/schema.js';
 import { buildChildEnv, launchClaude, type LaunchResult } from '../launcher/launcher.js';
+import { expandHome } from '../paths.js';
 import { currentAccountName, SwitchEventLog, watchSwitches } from '../quota/switch-events.js';
 import { SessionNotFoundError, SessionRegistry, pidAlive, type CsrSession } from './registry.js';
-import { buildSessionSettings, writeSessionSettings } from './settings.js';
+import { buildSessionSettings, writeSessionSettings, type OptimizerSettings } from './settings.js';
 import { findTranscript } from './transcript.js';
 
 /** Claude flags that pick the conversation themselves: CSR then does not assign a session id. */
@@ -29,6 +32,17 @@ export function csrArgv(env: NodeJS.ProcessEnv = process.env): string[] {
   return script ? [process.execPath, realpathSync(script)] : [process.execPath];
 }
 
+/** context.* as the hooks take it; the template path resolved against the launch directory. */
+export function optimizerSettings(c: ContextConfig, cwd: string): OptimizerSettings | undefined {
+  if (!c.compactHooks) return undefined;
+  const t = c.preCompactTemplate;
+  return {
+    template: t === 'default' ? t : resolve(cwd, expandHome(t)),
+    anchorsMaxChars: c.anchorsMaxChars,
+    readAdvisoryKB: c.largeReadAdvisoryKB,
+  };
+}
+
 export interface ClaudeArgsBuilder {
   (model: string | null): string[];
 }
@@ -45,16 +59,36 @@ export interface RunOptions {
   warn: (msg: string) => void;
   /** routing.perPromptHints: register the UserPromptSubmit hook. */
   promptHints?: { model: string; threshold: number; tiers: [string, string, string] } | undefined;
+  /**
+   * The pool is empty: ask what to do (only given when a person is at the
+   * terminal). 'added': an account was signed in, so the launch carries on
+   * through the proxy; 'direct': run claude without the pool this time.
+   */
+  onNoAccounts?: () => Promise<'added' | 'direct' | 'quit'>;
 }
 
-async function proxyEnvFor(app: AppContext, direct: boolean | undefined, warn: (m: string) => void) {
-  if (direct) return { env: {}, port: null as number | null };
+export async function proxyEnvFor(
+  app: AppContext,
+  direct: boolean | undefined,
+  warn: (m: string) => void,
+  onNoAccounts?: RunOptions['onNoAccounts'],
+): Promise<{ env: Record<string, string>; port: number | null }> {
+  if (direct) return { env: {}, port: null };
   try {
     const endpoint = await app.accounts.ensureProxy();
     for (const w of app.accounts.warnings) warn(w);
     if (endpoint.started) warn(`started TeamClaude ${endpoint.version ?? ''} on ${endpoint.baseUrl}`);
     return { env: endpoint.env, port: endpoint.port as number | null };
   } catch (err) {
+    if (err instanceof NoAccountsError && onNoAccounts) {
+      const choice = await onNoAccounts();
+      if (choice === 'quit') throw err;
+      if (choice === 'direct') {
+        warn('running claude directly this time (no account pool)');
+        return { env: {}, port: null };
+      }
+      return proxyEnvFor(app, false, warn, onNoAccounts);
+    }
     if (err instanceof ProxyUnavailableError && app.loaded.config.runtime.proxyDownPolicy === 'direct') {
       warn(`${err.message} — running claude directly (no account rotation)`);
       return { env: {}, port: null };
@@ -76,7 +110,7 @@ export async function runClaudeSession(app: AppContext, opts: RunOptions): Promi
     );
   }
 
-  const proxy = await proxyEnvFor(app, opts.direct, opts.warn);
+  const proxy = await proxyEnvFor(app, opts.direct, opts.warn, opts.onNoAccounts);
 
   // Register the run unless the user picked a conversation through claude's own flags.
   const tracked = opts.resume !== undefined || !passthroughPicksSession(opts.passthrough);
@@ -98,6 +132,8 @@ export async function runClaudeSession(app: AppContext, opts: RunOptions): Promi
       csrCommand: csrArgv(),
       repeatWindowMinutes: config.runtime.repeatWarnMinutes,
       promptHints: opts.promptHints,
+      optimizer: optimizerSettings(config.context, opts.cwd),
+      statusLine: config.context.statusLine ? { suggestPct: config.context.suggestCompactPct } : undefined,
     });
     const path = writeSessionSettings(
       app.paths.sessionsDir,
@@ -112,6 +148,10 @@ export async function runClaudeSession(app: AppContext, opts: RunOptions): Promi
   if (session) env.CSR_SESSION_ID = session.csrId;
   // Hooks open the same csr.db: keep them on this csr home.
   env.CSR_HOME = app.paths.home;
+  // Claude Code's own auto-compact threshold (% of the context window).
+  if (config.context.autoCompactPct !== null) {
+    env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE = String(config.context.autoCompactPct);
+  }
   const spec = { claudeBin: config.runtime.claudeBin, args, cwd: opts.cwd, env };
   for (const w of buildChildEnv(spec).warnings) opts.warn(w);
 

@@ -65,6 +65,32 @@ const MIGRATIONS: string[] = [
     at         INTEGER NOT NULL
   );
   `,
+  // 3: context optimizer (Phase 6) — compactions seen, and large files read (path hashed)
+  `
+  CREATE TABLE compact_events (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    at                INTEGER NOT NULL,
+    csr_id            TEXT,
+    claude_session_id TEXT NOT NULL,
+    trigger           TEXT,
+    anchors_chars     INTEGER,
+    summary_chars     INTEGER,
+    -- context size (input + cache read + cache write) of the last reply before, and the first after
+    tokens_before     INTEGER,
+    tokens_after      INTEGER
+  );
+  CREATE INDEX compact_events_session ON compact_events (claude_session_id, at);
+
+  CREATE TABLE read_log (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    claude_session_id TEXT NOT NULL,
+    path_hash         TEXT NOT NULL,
+    mtime_ms          INTEGER NOT NULL,
+    size              INTEGER NOT NULL,
+    at                INTEGER NOT NULL
+  );
+  CREATE INDEX read_log_lookup ON read_log (claude_session_id, path_hash, mtime_ms);
+  `,
 ];
 
 export function openDb(path: string, opts: { busyTimeoutMs?: number } = {}): Db {

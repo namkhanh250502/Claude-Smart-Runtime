@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { TeamClaudeAdapter } from './adapters/teamclaude.js';
 import { AccountManager } from './accounts/manager.js';
 import { desiredSettings } from './accounts/settings.js';
@@ -26,7 +27,7 @@ export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv }
   const adapter = new TeamClaudeAdapter({
     paths,
     version: tc.version,
-    configPath: tc.configPath,
+    configPath: tc.configPath ?? join(paths.teamclaudeDir, 'teamclaude.json'),
     port: tc.port,
     startTimeoutMs: tc.startTimeoutMs,
     logger,

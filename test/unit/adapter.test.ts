@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AccountManager } from '../../src/accounts/manager.js';
 import { TeamClaudeAdapter } from '../../src/adapters/teamclaude.js';
+import { csrCommandName, NoAccountsError } from '../../src/errors.js';
+import { proxyEnvFor } from '../../src/session/runner.js';
+import type { AppContext } from '../../src/context.js';
 import { resolveCsrPaths } from '../../src/paths.js';
 
 function setup(config?: object, mode = 0o600, fetchImpl?: typeof fetch) {
@@ -78,6 +81,77 @@ describe('AccountManager', () => {
   it('asks for an account when the pool is empty and the proxy is down', async () => {
     const { adapter } = setup({ accounts: [] }, 0o600, refused);
     const m = new AccountManager({ adapter, configuredPort: 3456, clientMode: 'base-url' });
-    await expect(m.ensureProxy()).rejects.toThrow(/No accounts configured/);
+    const err = await m.ensureProxy().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(NoAccountsError);
+    expect((err as NoAccountsError).exitCode).toBe(3);
+    expect((err as NoAccountsError).hint).toMatch(/accounts add.*--direct/);
+  });
+
+  it('names the command the way it was run: csr, or pnpm dev from a checkout', () => {
+    expect(csrCommandName('/usr/local/lib/node_modules/csr/dist/cli.js')).toBe('csr');
+    expect(csrCommandName('/repo/src/cli/bin.ts')).toBe('pnpm dev');
+    expect(csrCommandName(undefined)).toBe('csr');
+  });
+});
+
+describe('launch with an empty pool', () => {
+  /** Just the parts of AppContext proxyEnvFor touches: an empty pool until add() runs. */
+  function fakeApp(policy: 'fail' | 'direct' = 'fail') {
+    let accounts = 0;
+    const calls: string[] = [];
+    const app = {
+      loaded: { config: { runtime: { proxyDownPolicy: policy } } },
+      accounts: {
+        warnings: [],
+        ensureProxy: async () => {
+          calls.push('ensureProxy');
+          if (accounts === 0) throw new NoAccountsError('No accounts in the pool yet', 'hint');
+          return {
+            env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' },
+            port: 1,
+            started: true,
+            version: '1.1.32',
+            baseUrl: 'http://127.0.0.1:1',
+          };
+        },
+      },
+    } as unknown as AppContext;
+    return { app, calls, addAccount: () => accounts++ };
+  }
+  const warn = () => undefined;
+
+  it('without a person at the terminal: fails with exit 3 as before', async () => {
+    const { app } = fakeApp();
+    await expect(proxyEnvFor(app, false, warn)).rejects.toBeInstanceOf(NoAccountsError);
+  });
+
+  it('"add": signs in, then carries on through the proxy', async () => {
+    const { app, calls, addAccount } = fakeApp();
+    const res = await proxyEnvFor(app, false, warn, async () => {
+      addAccount();
+      return 'added';
+    });
+    expect(res).toEqual({ env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:1' }, port: 1 });
+    expect(calls).toEqual(['ensureProxy', 'ensureProxy']);
+  });
+
+  it('"direct": runs claude without the pool; "quit": the original error', async () => {
+    const { app } = fakeApp();
+    const notes: string[] = [];
+    expect(
+      await proxyEnvFor(
+        app,
+        false,
+        (m) => notes.push(m),
+        async () => 'direct',
+      ),
+    ).toEqual({ env: {}, port: null });
+    expect(notes[0]).toMatch(/directly this time/);
+    await expect(proxyEnvFor(app, false, warn, async () => 'quit')).rejects.toBeInstanceOf(NoAccountsError);
+  });
+
+  it('proxyDownPolicy: direct still falls back on its own when nobody is asked', async () => {
+    const { app } = fakeApp('direct');
+    expect(await proxyEnvFor(app, false, warn)).toEqual({ env: {}, port: null });
   });
 });

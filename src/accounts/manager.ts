@@ -1,5 +1,5 @@
 import type { TeamClaudeAdapter, ClientMode, TeamClaudeAccountStatus } from '../adapters/teamclaude.js';
-import { CsrError, ProxyUnavailableError } from '../errors.js';
+import { CsrError, csrCommandName, NoAccountsError } from '../errors.js';
 import type { Logger } from '../logging/logger.js';
 import { silentLogger } from '../logging/logger.js';
 import {
@@ -118,9 +118,11 @@ export class AccountManager {
     let version = health.version;
     if (!health.ok) {
       if (!summary.exists || summary.accountCount === 0) {
-        throw new ProxyUnavailableError(
-          `No accounts configured for TeamClaude (${adapter.configPath})`,
-          'Add an account first: `csr accounts add`. The proxy refuses to start with an empty pool.',
+        const csr = csrCommandName();
+        throw new NoAccountsError(
+          `No accounts in the pool yet (${adapter.configPath})`,
+          `Add one with \`${csr} accounts add\` (signs in through your browser), ` +
+            `or run Claude Code without the pool: \`${csr} --direct\`.`,
         );
       }
       if (summary.mode !== undefined && (summary.mode & 0o077) !== 0) {

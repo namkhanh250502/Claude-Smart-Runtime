@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CompactLog } from '../../src/optimizer/logs.js';
 import { ToolLedger } from '../../src/session/ledger.js';
 import { SessionRegistry } from '../../src/session/registry.js';
 import { findTranscript } from '../../src/session/transcript.js';
@@ -138,6 +139,106 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
     expect(new ToolLedger(db).count(s!.claudeSessionId)).toBe(2);
     // The ledger keeps hashes only.
     expect(JSON.stringify(db.prepare('SELECT * FROM tool_ledger').all())).not.toContain('side-effect');
+  });
+
+  describe('context optimizer (Phase 6)', () => {
+    // The summary request: it carries csr's template, and comes before any compaction output.
+    const summarizing = (req: { text: string }) =>
+      req.text.includes('Task snapshot') && !req.text.includes('local-command-stdout');
+    const big = `big answer ${'padding '.repeat(12000)}`;
+    const count = (hay: string, needle: string) => hay.split(needle).length - 1;
+    const REINJECTED = 'facts recorded from this session just before it was compacted';
+
+    async function twoTurns() {
+      api.script = (n, req) => {
+        if (summarizing(req)) return { kind: 'text', text: '<summary>short summary</summary>' };
+        if (n === 1)
+          return {
+            kind: 'tool_use',
+            name: 'Write',
+            input: { file_path: join(e.work, 'notes.md'), content: 'x' },
+          };
+        return { kind: 'text', text: n === 2 ? big : `answer ${n}` };
+      };
+      const first = await csr(e, [
+        '--direct',
+        '--',
+        '-p',
+        'Write notes.md and never touch the billing module',
+        '--allowedTools',
+        'Write',
+      ]);
+      expect(first.code).toBe(0);
+    }
+
+    function lastCompaction() {
+      const [ev] = new CompactLog(openDb(join(e.csrHome, 'csr.db'))).list();
+      expect(ev).toBeDefined();
+      expect(ev!.anchorsChars).toBeGreaterThan(0);
+      expect(ev!.summaryChars).toBeGreaterThan(0);
+      expect(ev!.tokensBefore).toBeGreaterThan(0);
+      expect(ev!.tokensAfter).toBeGreaterThan(0);
+      expect(ev!.tokensAfter!).toBeLessThan(ev!.tokensBefore!);
+      process.stderr.write(
+        `[e2e] ${ev!.trigger} compaction: ${ev!.tokensBefore} → ${ev!.tokensAfter} tokens (mock usage), ` +
+          `anchors ${ev!.anchorsChars} chars, summary ${ev!.summaryChars} chars\n`,
+      );
+      return ev!;
+    }
+
+    it('manual /compact: the summary gets the template and anchors, which stay in context once; tokens measured (TEST #14, #15)', async () => {
+      await twoTurns();
+      await csr(e, ['resume', '--last', '--direct', '--', '-p', 'second question about the notes']);
+      const compact = await csr(e, ['resume', '--last', '--direct', '--', '-p', '/compact']);
+      expect(compact.code).toBe(0);
+      const summaryReq = api.requests.find(summarizing);
+      expect(summaryReq, 'the summary request carries the csr template').toBeDefined();
+      expect(summaryReq!.text).toContain('never touch the billing module');
+      expect(summaryReq!.text).toContain('notes.md');
+
+      const after = await csr(e, ['resume', '--last', '--direct', '--', '-p', 'what next?']);
+      expect(after.code).toBe(0);
+      const next = api.mainRequests().at(-1)!;
+      // Claude Code kept the PreCompact output as /compact's stdout: the anchors are there, once.
+      expect(count(next.text, 'never touch the billing module')).toBe(1);
+      expect(next.text).not.toContain(REINJECTED);
+      expect(lastCompaction().trigger).toBe('manual');
+
+      const report = await csr(e, ['doctor', 'context']);
+      expect(report.code).toBe(0);
+      expect(report.stdout).toMatch(/compaction .* manual .* tokens/);
+    });
+
+    it('auto-compact at context.autoCompactPct: anchors are re-injected after it (TEST #14, #15)', async () => {
+      writeFileSync(join(e.csrHome, 'config', 'context.yaml'), 'autoCompactPct: 1\n');
+      await twoTurns();
+      const base = api.script;
+      api.script = (n, req) =>
+        n === 3
+          ? { kind: 'tool_use', name: 'Bash', input: { command: 'echo hi', description: 'x' } }
+          : base(n, req);
+      // The big answer (~24k mock tokens) is over 1% of the window: Claude Code compacts
+      // between the two requests of this turn (verified: without autoCompactPct it does not).
+      const res = await csr(e, [
+        'resume',
+        '--last',
+        '--direct',
+        '--',
+        '-p',
+        'what next?',
+        '--allowedTools',
+        'Bash(echo:*)',
+      ]);
+      expect(res.code).toBe(0);
+      expect(api.requests.some(summarizing), 'an automatic summary ran').toBe(true);
+      const next = api
+        .mainRequests()
+        .filter((r) => !summarizing(r))
+        .at(-1)!;
+      expect(next.text).toContain(REINJECTED);
+      expect(count(next.text, 'never touch the billing module')).toBe(1);
+      expect(lastCompaction().trigger).toBe('auto');
+    });
   });
 
   describe('model routing (Phase 5)', () => {

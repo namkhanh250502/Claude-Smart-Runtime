@@ -18,6 +18,18 @@ export interface SessionSettingsInput {
   hookTimeoutSec?: number;
   /** routing.perPromptHints: register UserPromptSubmit with what the hint compares against. */
   promptHints?: { model: string; threshold: number; tiers: [string, string, string] } | undefined;
+  /** Context optimizer: PreCompact/PostCompact, anchors re-injected after a compaction, large-Read advisory. */
+  optimizer?: OptimizerSettings | undefined;
+  /** context.statusLine: replace the status line with csr's (context %, /compact suggestion). */
+  statusLine?: { suggestPct: number } | undefined;
+}
+
+export interface OptimizerSettings {
+  /** `default` or an absolute path. */
+  template: string;
+  anchorsMaxChars: number;
+  /** 0 = no Read hooks. */
+  readAdvisoryKB: number;
 }
 
 /**
@@ -34,14 +46,30 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     timeout,
   });
   const windowArg = ` --window ${input.repeatWindowMinutes}`;
+  const o = input.optimizer;
+  // Hooks load no config: what the optimizer needs travels as arguments.
+  const optArg = o ? ` --anchors-max ${o.anchorsMaxChars} --read-kb ${o.readAdvisoryKB}` : '';
   const hooks: Record<string, unknown[]> = {
-    [HOOK_EVENTS['session-start']]: [{ hooks: [cmd('session-start')] }],
-    [HOOK_EVENTS.stop]: [{ hooks: [cmd('stop')] }],
+    [HOOK_EVENTS['session-start']]: [{ hooks: [cmd('session-start', optArg)] }],
+    [HOOK_EVENTS.stop]: [{ hooks: [cmd('stop', optArg)] }],
     [HOOK_EVENTS['session-end']]: [{ hooks: [cmd('session-end')] }],
     [HOOK_EVENTS['post-tool-use']]: [{ matcher: TOOL_MATCHER, hooks: [cmd('post-tool-use')] }],
   };
   if (input.repeatWindowMinutes > 0) {
     hooks[HOOK_EVENTS['pre-tool-use']] = [{ matcher: TOOL_MATCHER, hooks: [cmd('pre-tool-use', windowArg)] }];
+  }
+  if (o) {
+    hooks[HOOK_EVENTS['pre-compact']] = [
+      { hooks: [cmd('pre-compact', `${optArg} --template ${shellQuote(o.template)}`)] },
+    ];
+    hooks[HOOK_EVENTS['post-compact']] = [{ hooks: [cmd('post-compact', optArg)] }];
+    if (o.readAdvisoryKB > 0) {
+      (hooks[HOOK_EVENTS['pre-tool-use']] ??= []).push({
+        matcher: 'Read',
+        hooks: [cmd('pre-tool-use', optArg)],
+      });
+      hooks[HOOK_EVENTS['post-tool-use']]!.push({ matcher: 'Read', hooks: [cmd('post-tool-use', optArg)] });
+    }
   }
   if (input.promptHints) {
     const h = input.promptHints;
@@ -49,7 +77,15 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     const extra = ` ${args.map(shellQuote).join(' ')}`;
     hooks[HOOK_EVENTS['user-prompt-submit']] = [{ hooks: [cmd('user-prompt-submit', extra)] }];
   }
-  return { hooks };
+  const settings: Record<string, unknown> = { hooks };
+  if (input.statusLine) {
+    settings.statusLine = {
+      type: 'command',
+      command: `${base} statusline --suggest-pct ${input.statusLine.suggestPct}`,
+      padding: 0,
+    };
+  }
+  return settings;
 }
 
 /** ~/.csr/sessions/<csrId>/settings.json (0600). */

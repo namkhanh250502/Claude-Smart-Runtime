@@ -36,20 +36,24 @@ export const runtimeSchema = z
         version: z.string().default('1.1.32'),
         /** Port the proxy listens on (written into a new TeamClaude config; read from an existing one). */
         port: z.number().int().min(1024).max(65535).default(3456),
-        /** TeamClaude config file. Default keeps CSR's pool apart from any standalone teamclaude install. */
+        /**
+         * TeamClaude config file. null = <CSR_HOME>/teamclaude/teamclaude.json, which keeps
+         * CSR's pool apart from any standalone teamclaude install and follows CSR_HOME.
+         */
         configPath: z
           .string()
           .refine((p) => p.startsWith('/') || p.startsWith('~/'), {
             message: 'must be an absolute path or start with ~/ (it holds OAuth tokens)',
           })
-          .default('~/.csr/teamclaude/teamclaude.json'),
+          .nullable()
+          .default(null),
         /** Milliseconds to wait for a started proxy to answer its status endpoint. */
         startTimeoutMs: z.number().int().positive().default(15_000),
       })
       .default({
         version: '1.1.32',
         port: 3456,
-        configPath: '~/.csr/teamclaude/teamclaude.json',
+        configPath: null,
         startTimeoutMs: 15_000,
       }),
   })
@@ -124,6 +128,8 @@ export const contextSchema = z
     anchorsMaxChars: z.number().int().positive().default(4000),
     claudeMdWarnBytes: z.number().int().positive().default(20_000),
     largeReadAdvisoryKB: z.number().int().min(0).default(0),
+    compactHooks: z.boolean().default(true),
+    statusLine: z.boolean().default(false),
   })
   .strict();
 

@@ -30,7 +30,7 @@ Mọi test tự động dùng `XDG_CONFIG_HOME`/`HOME` tạm, **không bao giờ
 | 12 | Streaming gặp lỗi | Int + E2E | Lỗi trước header ⇒ failover trong suốt; sau header ⇒ kết nối hủy, client retry; CSR ghi sự kiện, không resend |
 | 13 | Model không khả dụng | Int | `--fallback-model` được truyền; router fallback theo `models.fallbacks` |
 | 14 | Context vượt giới hạn | E2E | Auto-compact native kích hoạt; PreCompact template được dùng (kiểm tra `compact_summary` có các mục) |
-| 15 | Compact và resume | E2E | Sau compact + resume, anchors được inject (SessionStart source=compact/resume) |
+| 15 | Compact và resume | E2E | Sau compact + resume, anchors có trong context đúng một lần: auto-compact ⇒ SessionStart(compact) inject; `/compact` thủ công ⇒ Claude Code đã giữ output PreCompact nên không inject lại |
 | 16 | Tool call side effect gặp retry | Int + E2E | Ledger phát hiện lặp cùng `hash(input)`; PreToolUse cảnh báo; không có retry ở tầng CSR |
 | 17 | MCP và Skills sau khi đổi account | E2E | Cùng process ⇒ MCP tools/skills vẫn liệt kê và gọi được sau switch (ép switch bằng `csr accounts`/pin) |
 

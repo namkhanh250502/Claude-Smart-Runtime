@@ -18,12 +18,12 @@ Kiểm tra: `csr config print`, `csr config explain runtime.clientMode`, `csr co
 | `proxyDownPolicy` | `fail` \| `direct` · `fail` | Khi không khởi động được proxy: dừng, hoặc chạy `claude` trực tiếp (không xoay account). Env: `CSR_PROXY_DOWN_POLICY` |
 | `onAllExhausted` | `notify` \| `hold` · `notify` | Khi mọi account hết quota: `notify` = Claude Code nhận 429 ngay (TeamClaude `holdSeconds: 0`); `hold` = request chờ tối đa `accounts.holdSeconds` cho tới khi có account rảnh |
 | `statusPollMs` | int ≥ 0 · `5000` | Chu kỳ `csr` hỏi proxy trong lúc chạy session để ghi sự kiện đổi account vào bảng `switch_events` của `~/.csr/csr.db`; `0` = tắt |
-| `sessionHooks` | bool · `true` | Mỗi lần chạy, truyền `claude --settings ~/.csr/sessions/<id>/settings.json` chứa hook của CSR (SessionStart, Stop, SessionEnd, PreToolUse, PostToolUse). Không sửa `~/.claude` |
+| `sessionHooks` | bool · `true` | Mỗi lần chạy, truyền `claude --settings ~/.csr/sessions/<id>/settings.json` chứa hook của CSR (SessionStart, Stop, SessionEnd, PreToolUse, PostToolUse; PreCompact/PostCompact khi `context.compactHooks`). Không sửa `~/.claude` |
 | `repeatWarnMinutes` | 0–1440 · `30` | PreToolUse nhắc model khi cùng một lệnh có side effect (Bash, Write, Edit, MultiEdit, NotebookEdit, `mcp__*`) đã chạy thành công trong khoảng này cùng session; `0` = tắt. Không chặn lệnh |
 | `claudeBin` | string · `claude` | Đường dẫn / tên lệnh Claude Code. Env: `CSR_CLAUDE_BIN` |
 | `teamclaude.version` | string · `1.1.32` | Phiên bản TeamClaude được pin |
 | `teamclaude.port` | 1024–65535 · `3456` | Port cho config TeamClaude mới; nếu config TeamClaude đã có `proxy.port` thì giá trị đó thắng (có cảnh báo). Env: `CSR_PROXY_PORT` |
-| `teamclaude.configPath` | string · `~/.csr/teamclaude/teamclaude.json` | File config (chứa token, 0600) TeamClaude dùng. Env: `CSR_TEAMCLAUDE_CONFIG` |
+| `teamclaude.configPath` | string \| `null` · `null` = `<CSR_HOME>/teamclaude/teamclaude.json` | File config (chứa token, 0600) TeamClaude dùng. Env: `CSR_TEAMCLAUDE_CONFIG` |
 | `teamclaude.startTimeoutMs` | int · `15000` | Thời gian chờ proxy sẵn sàng |
 
 ## accounts.yaml
@@ -64,9 +64,14 @@ Router chỉ quyết định lúc khởi động `csr "<prompt>"`; `csr` không 
 ## context.yaml (Phase 6)
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
-| `autoCompactPct` | `null` | Ngưỡng auto-compact truyền cho Claude Code; `null` = giữ mặc định |
-| `suggestCompactPct` | `70` | % context để statusline gợi ý `/compact` |
-| `preCompactTemplate` | `default` | Template hướng dẫn tóm tắt cho PreCompact hook |
-| `anchorsMaxChars` | `4000` | Giới hạn anchors inject lại sau compact |
-| `claudeMdWarnBytes` | `20000` | Cảnh báo CLAUDE.md lớn |
-| `largeReadAdvisoryKB` | `0` | Nhắc khi đọc lại file lớn; `0` = tắt |
+| `autoCompactPct` | `null` (1–100) | Ngưỡng auto-compact của Claude Code, % cửa sổ context: truyền `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` cho lần chạy đó. `null` = giữ mặc định của Claude Code |
+| `compactHooks` | `true` | Đăng ký hook `PreCompact`/`PostCompact` và re-inject anchors sau compact (cần `runtime.sessionHooks`) |
+| `preCompactTemplate` | `default` | Hướng dẫn tóm tắt PreCompact in ra (Claude Code thêm vào prompt tóm tắt của nó): `default` (10 mục: task, constraints nguyên văn, việc đã làm, trạng thái, vướng mắc, quyết định, lỗi, file, thông tin quan trọng, giả thuyết chưa kiểm chứng) hoặc đường dẫn file (tương đối thì tính từ thư mục chạy `csr`). Đọc lỗi ⇒ dùng default |
+| `anchorsMaxChars` | `4000` | Giới hạn anchors (yêu cầu gần nhất của người dùng, file đã sửa/đọc, lỗi tool gần nhất — trích từ transcript, token bị che) gửi kèm template và inject lại sau auto-compact. Tổng output PreCompact ≤ 10 000 ký tự (giới hạn của Claude Code) |
+| `statusLine` | `false` | Thay status line bằng `csr statusline`: `csr · Opus · ctx 73% · /compact suggested · 5h 41% 7d 12%`. **Tắt mặc định** vì `--settings` của lần chạy sẽ thay status line bạn đã cấu hình |
+| `suggestCompactPct` | `70` | % context từ đó statusline gợi ý `/compact` |
+| `claudeMdWarnBytes` | `20000` | `csr doctor context` cảnh báo khi CLAUDE.md (từng file hoặc tổng) lớn hơn |
+| `largeReadAdvisoryKB` | `0` | > 0: khi model định `Read` lại **toàn bộ** một file ≥ ngưỡng này (KB) mà file không đổi (mtime) kể từ lần đọc trước và chưa compact từ đó, hook PreToolUse nhắc dùng nội dung đã có hoặc `offset/limit`. Không chặn. Chỉ lưu sha256 của đường dẫn. `0` = tắt |
+
+Sau `/compact` thủ công, Claude Code giữ output của PreCompact (template + anchors) trong context dưới dạng `<local-command-stdout>`, nên `csr` chỉ re-inject anchors sau **auto**-compact để không lặp (kiểm chứng trên 2.1.334).
+Xem tác động: `csr doctor context` (CLAUDE.md, MCP project, skills/agents, các lần compact gần nhất với số token trước → sau lấy từ `usage` trong transcript).

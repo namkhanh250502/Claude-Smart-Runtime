@@ -23,7 +23,8 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 - Phase 3 (rotation settings, `csr quota`/`status`, switch events) ✅ với mock.
 - Phase 4 (session registry SQLite, `csr resume`/`sessions`, hooks, tool ledger) ✅ — e2e với Claude Code thật qua upstream giả lập.
 - Phase 5 (model router: rule VI/EN + LLM classifier opt-in qua `claude -p`, `--fallback-model`, subagent `csr-*`, hint `UserPromptSubmit`, `csr route`) ✅.
-- Tiếp theo: 6/7 (context, usage; độc lập) → 8 (CLI hoàn chỉnh, uninstall).
+- Phase 6 (context optimizer: PreCompact template + anchors, re-inject sau auto-compact, `autoCompactPct`, statusline opt-in, advisory Read lớn, `csr doctor context`) ✅ với Claude Code thật + mock API; ⏳ đo token trên session thật.
+- Tiếp theo: 7 (usage) → 8 (CLI hoàn chỉnh, uninstall).
 - Luôn kiểm tra `docs/PROGRESS.md` để biết trạng thái mới nhất trước khi bắt đầu phase mới.
 
 ## Cấu trúc code
@@ -52,6 +53,11 @@ src/
   router/llm.ts                # LLM classifier: `claude -p --json-schema`, runner inject được, cache route_cache
   router/router.ts             # policy: override > taskOverrides > default project > classifier > default
   router/{agents,hints,launch}.ts # subagent csr-quick/worker/deep, hint UserPromptSubmit, nối vào lần chạy
+  optimizer/template.ts        # PreCompact template (Hermes), cap 10k ký tự
+  optimizer/anchors.ts         # trích anchors từ transcript (yêu cầu, file, lỗi, usage), đã redact
+  optimizer/hooks.ts           # pre/post-compact, re-inject khi SessionStart(compact) chỉ sau auto, đo token sau, advisory Read
+  optimizer/logs.ts            # bảng compact_events (token trước/sau) và read_log (sha256 đường dẫn)
+  optimizer/{statusline,doctor-context}.ts # `csr statusline`, `csr doctor context` (chỉ đọc)
   launcher/launcher.ts         # spawn claude, stdio inherit, env proxy, exit code
   doctor/doctor.ts             # kiểm tra môi trường (chỉ đọc)
   logging/{logger,redact}.ts   # pino → ~/.csr/logs, redaction token

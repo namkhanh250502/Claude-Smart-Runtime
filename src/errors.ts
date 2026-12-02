@@ -27,6 +27,22 @@ export class ProxyUnavailableError extends CsrError {
   }
 }
 
+/** The pool is empty: TeamClaude will not start without an account. */
+export class NoAccountsError extends ProxyUnavailableError {
+  constructor(message: string, hint?: string) {
+    super(message, hint);
+    this.name = 'NoAccountsError';
+  }
+}
+
+/**
+ * How the user runs csr, for hints: `csr` when installed, `pnpm dev` from a
+ * checkout (tsx running src/cli/bin.ts).
+ */
+export function csrCommandName(argv1: string | undefined = process.argv[1]): string {
+  return argv1 && /\.[cm]?ts$/.test(argv1) ? 'pnpm dev' : 'csr';
+}
+
 export class DependencyMissingError extends CsrError {
   constructor(message: string, hint?: string) {
     super(message, 'DEPENDENCY_MISSING', 4, hint);

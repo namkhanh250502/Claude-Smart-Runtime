@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { explainKey, findProjectConfigDir, loadConfig } from '../../src/config/manager.js';
 import { ConfigError } from '../../src/errors.js';
+import { createAppContext } from '../../src/context.js';
 
 function dirs() {
   const root = mkdtempSync(join(tmpdir(), 'csr-cfg-'));
@@ -89,7 +90,7 @@ describe('config manager', () => {
     writeFileSync(join(project, '.csr', 'accounts.yaml'), 'allowImport: true\ndistributeSessions: true\n');
     const loaded = loadConfig({ cwd: project, env: {}, configDir: global });
     expect(loaded.config.runtime.claudeBin).toBe('/opt/claude');
-    expect(loaded.config.runtime.teamclaude.configPath).toBe('~/.csr/teamclaude/teamclaude.json');
+    expect(loaded.config.runtime.teamclaude.configPath).toBeNull();
     expect(loaded.config.runtime.teamclaude.port).toBe(3456);
     expect(loaded.config.accounts.allowImport).toBe(false);
     // Harmless keys from the same files still apply.
@@ -120,5 +121,19 @@ describe('config manager', () => {
     expect(() =>
       loadConfig({ cwd: root, env: { CSR_TEAMCLAUDE_CONFIG: './tc.json' }, configDir: global }),
     ).toThrowError(/runtime\.teamclaude\.configPath.*absolute/s);
+  });
+});
+
+describe('CSR_HOME', () => {
+  it('moves the TeamClaude config (and its tokens) along with everything else', () => {
+    const home = mkdtempSync(join(tmpdir(), 'csr-home-'));
+    const app = createAppContext({ cwd: home, env: { CSR_HOME: home } });
+    expect(app.adapter.configPath).toBe(join(home, 'teamclaude', 'teamclaude.json'));
+    expect(app.paths.dbPath.startsWith(home)).toBe(true);
+    const explicit = createAppContext({
+      cwd: home,
+      env: { CSR_HOME: home, CSR_TEAMCLAUDE_CONFIG: '/elsewhere/tc.json' },
+    });
+    expect(explicit.adapter.configPath).toBe('/elsewhere/tc.json');
   });
 });
