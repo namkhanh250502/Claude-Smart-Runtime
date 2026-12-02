@@ -12,3 +12,6 @@ teamclaude*.json
 *.key
 .csr/
 .DS_Store
+
+# IDE
+.idea/
