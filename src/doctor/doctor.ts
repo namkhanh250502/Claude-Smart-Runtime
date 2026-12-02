@@ -30,8 +30,9 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
   const add = (name: string, status: CheckStatus, detail: string) => out.push({ name, status, detail });
 
   const nodeVersion = deps.nodeVersion ?? process.versions.node;
-  const major = Number(nodeVersion.split('.')[0]);
-  add('node', major >= 20 ? 'ok' : 'fail', `v${nodeVersion}${major >= 20 ? '' : ' (need >= 20)'}`);
+  const [major = 0, minor = 0] = nodeVersion.split('.').map(Number);
+  const nodeOk = major > 22 || (major === 22 && minor >= 13);
+  add('node', nodeOk ? 'ok' : 'fail', `v${nodeVersion}${nodeOk ? '' : ' (need >= 22.13 for node:sqlite)'}`);
 
   try {
     const bin = resolveExecutable(deps.config.runtime.claudeBin, env);
@@ -85,6 +86,17 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
     add('csr home', (mode & 0o077) === 0 ? 'ok' : 'warn', `${deps.paths.home} mode ${mode.toString(8)}`);
   } else {
     add('csr home', 'info', `${deps.paths.home} not created yet`);
+  }
+
+  if (existsSync(deps.paths.dbPath)) {
+    const mode = statSync(deps.paths.dbPath).mode & 0o777;
+    add(
+      'csr.db',
+      mode === 0o600 ? 'ok' : 'warn',
+      `${deps.paths.dbPath} mode ${mode.toString(8)}${mode === 0o600 ? '' : ' (expected 600)'}`,
+    );
+  } else {
+    add('csr.db', 'info', 'not created yet (first `csr` session creates it)');
   }
 
   const overrides = CREDENTIAL_OVERRIDE_VARS.filter((v) => env[v]);

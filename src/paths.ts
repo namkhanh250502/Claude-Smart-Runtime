@@ -13,7 +13,8 @@ export interface CsrPaths {
   runDir: string;
   sessionsDir: string;
   backupsDir: string;
-  eventsDir: string;
+  /** csr.db: session registry, tool ledger, account switches (no secrets). */
+  dbPath: string;
   vendorDir: string;
   teamclaudeDir: string;
 }
@@ -33,7 +34,7 @@ export function resolveCsrPaths(env: NodeJS.ProcessEnv = process.env): CsrPaths 
     runDir: join(home, 'run'),
     sessionsDir: join(home, 'sessions'),
     backupsDir: join(home, 'backups'),
-    eventsDir: join(home, 'events'),
+    dbPath: join(home, 'csr.db'),
     vendorDir: join(home, 'vendor'),
     teamclaudeDir: join(home, 'teamclaude'),
   };

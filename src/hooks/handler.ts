@@ -1,0 +1,104 @@
+import type { ToolLedger } from '../session/ledger.js';
+import { DEFAULT_WATCHED_TOOLS } from '../session/ledger.js';
+import type { SessionRegistry } from '../session/registry.js';
+
+/** Claude Code hook events CSR registers, by the name `csr hook <name>` takes. */
+export const HOOK_EVENTS = {
+  'session-start': 'SessionStart',
+  stop: 'Stop',
+  'session-end': 'SessionEnd',
+  'pre-tool-use': 'PreToolUse',
+  'post-tool-use': 'PostToolUse',
+} as const;
+export type HookName = keyof typeof HOOK_EVENTS;
+
+/** The fields CSR reads from a hook's stdin JSON. Everything else is ignored. */
+export interface HookInput {
+  session_id?: string;
+  cwd?: string;
+  hook_event_name?: string;
+  source?: string;
+  reason?: string;
+  tool_name?: string;
+  tool_input?: unknown;
+  tool_use_id?: string;
+}
+
+export interface HookDeps {
+  registry: SessionRegistry;
+  ledger: ToolLedger;
+  /** CSR_SESSION_ID from the environment csr gave claude: ties the hook to its csr session. */
+  csrSessionId?: string;
+  /** How far back a repeated call counts (ms). */
+  repeatWindowMs: number;
+  now?: () => number;
+}
+
+export interface HookResult {
+  /** JSON for Claude Code on stdout, or empty. */
+  stdout: string;
+  note?: string;
+}
+
+function minutesAgo(at: number, now: number): string {
+  const m = Math.max(0, Math.round((now - at) / 60_000));
+  return m === 0 ? 'less than a minute ago' : m === 1 ? '1 minute ago' : `${m} minutes ago`;
+}
+
+export function repeatWarning(tool: string, count: number, lastAt: number, now: number): string {
+  return (
+    `csr: this exact ${tool} call already ran successfully ${count === 1 ? 'once' : `${count} times`} ` +
+    `in this session (last ${minutesAgo(lastAt, now)}). If you are retrying after an error or a resume, ` +
+    `check the earlier result first: running it again may repeat its side effects.`
+  );
+}
+
+/**
+ * Handle one hook call. Never throws for bad input: a hook must not break
+ * Claude Code (fail-open), so unknown or partial input yields no output.
+ */
+export function handleHook(name: HookName, input: HookInput, deps: HookDeps): HookResult {
+  const now = (deps.now ?? Date.now)();
+  const sid = input.session_id;
+  if (!sid) return { stdout: '', note: 'no session_id' };
+  const { registry, ledger } = deps;
+  const csrId = deps.csrSessionId;
+
+  switch (name) {
+    case 'session-start': {
+      // After /clear Claude Code starts a new session id inside the same csr run.
+      const s = csrId ? registry.get(csrId) : null;
+      if (s) registry.touch(s.claudeSessionId, { csrId, newClaudeSessionId: sid });
+      else registry.touch(sid);
+      return { stdout: '', note: `start (${input.source ?? '?'})` };
+    }
+    case 'stop':
+      registry.touch(sid, { turn: true, ...(csrId ? { csrId } : {}) });
+      return { stdout: '' };
+    case 'session-end':
+      registry.touch(sid, { endReason: input.reason ?? 'other', ...(csrId ? { csrId } : {}) });
+      return { stdout: '' };
+    case 'post-tool-use': {
+      const tool = input.tool_name;
+      if (!tool || !DEFAULT_WATCHED_TOOLS.test(tool)) return { stdout: '' };
+      ledger.record(sid, tool, input.tool_input, input.tool_use_id ?? null);
+      return { stdout: '' };
+    }
+    case 'pre-tool-use': {
+      const tool = input.tool_name;
+      if (!tool || !DEFAULT_WATCHED_TOOLS.test(tool)) return { stdout: '' };
+      const prev = ledger.previous(sid, tool, input.tool_input, deps.repeatWindowMs);
+      if (prev.length === 0) return { stdout: '' };
+      // Advice to the model only: no permission decision, so the call is neither blocked nor asked about.
+      return {
+        stdout: JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: 'PreToolUse',
+            additionalContext: repeatWarning(tool, prev.length, prev.at(-1)!.at, now),
+          },
+        }),
+        note: `repeat x${prev.length}`,
+      };
+    }
+  }
+}

@@ -1,6 +1,3 @@
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   actualSettings,
@@ -12,6 +9,7 @@ import { accountsSchema, runtimeSchema } from '../../src/config/schema.js';
 import { formatQuotaTable, quotaRows, quotaSchema, untilReset } from '../../src/quota/quota.js';
 import { currentAccountName, SwitchEventLog, switchEventFrom } from '../../src/quota/switch-events.js';
 import { statusSchema } from '../../src/adapters/teamclaude.js';
+import { openDb } from '../../src/store/db.js';
 
 const accounts = (o: object = {}) => accountsSchema.parse(o);
 const runtime = (o: object = {}) => runtimeSchema.parse(o);
@@ -135,17 +133,14 @@ describe('switch events', () => {
     });
   });
 
-  it('appends JSONL at 600, skips a repeat seen within a minute, survives a torn line', () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'csr-ev-')), 'events', 'switch-events.jsonl');
-    const log = new SwitchEventLog(path);
+  it('stores events in csr.db, skips the same switch seen twice within a minute', () => {
+    const log = new SwitchEventLog(openDb(':memory:'));
     const ev = (at: string, from = 'a', to = 'b') => ({ at, from, to, observer: 1 });
     expect(log.record(ev('2026-01-01T00:00:00Z'))).toBe(true);
     expect(log.record(ev('2026-01-01T00:00:30Z'))).toBe(false);
     expect(log.record(ev('2026-01-01T00:00:40Z', 'b', 'a'))).toBe(true);
     expect(log.record(ev('2026-01-01T00:05:00Z', 'a', 'b'))).toBe(true);
-    expect(statSync(path).mode & 0o777).toBe(0o600);
-    writeFileSync(path, `${readFileSync(path, 'utf8')}{"torn`);
     expect(log.read().map((e) => `${e.from}>${e.to}`)).toEqual(['a>b', 'b>a', 'a>b']);
-    expect(log.recent(1)[0]!.at).toBe('2026-01-01T00:05:00Z');
+    expect(log.recent(1)[0]!.at).toBe('2026-01-01T00:05:00.000Z');
   });
 });

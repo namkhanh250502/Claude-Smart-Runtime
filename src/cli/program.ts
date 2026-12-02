@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { constants as osConstants } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { Command } from 'commander';
 import YAML from 'yaml';
@@ -8,16 +8,17 @@ import { createAppContext, type AppContext } from '../context.js';
 import { explainKey } from '../config/manager.js';
 import { formatChecks, runDoctor } from '../doctor/doctor.js';
 import { CsrError, ProxyUnavailableError } from '../errors.js';
-import { buildChildEnv, launchClaude } from '../launcher/launcher.js';
 import { redactString } from '../logging/redact.js';
 import { formatSettingValue } from '../accounts/settings.js';
 import { formatQuotaTable, quotaRows, quotaSchema } from '../quota/quota.js';
-import {
-  currentAccountName,
-  SwitchEventLog,
-  watchSwitches,
-  type SwitchEvent,
-} from '../quota/switch-events.js';
+import { currentAccountName, SwitchEventLog, type SwitchEvent } from '../quota/switch-events.js';
+import { handleHook, HOOK_EVENTS, type HookInput, type HookName } from '../hooks/handler.js';
+import { createLogger, silentLogger, type Logger } from '../logging/logger.js';
+import { resolveCsrPaths } from '../paths.js';
+import { ToolLedger } from '../session/ledger.js';
+import { SessionRegistry, type CsrSession } from '../session/registry.js';
+import { resolveResumeTarget, runClaudeSession } from '../session/runner.js';
+import { openDb } from '../store/db.js';
 import { csrVersion } from '../version.js';
 
 /** Flag spellings from the original proposal, mapped onto subcommands (TD-11). */
@@ -68,10 +69,6 @@ function ctx(): AppContext {
 
 function printWarnings(warnings: string[]): void {
   for (const w of warnings) process.stderr.write(`csr: warning: ${w}\n`);
-}
-
-function switchLogPath(app: AppContext): string {
-  return join(app.paths.eventsDir, 'switch-events.jsonl');
 }
 
 function describeRotation(app: AppContext): string {
@@ -135,47 +132,110 @@ async function runAction(
 ) {
   const app = ctx();
   const { config } = app.loaded;
-  let proxyEnv: Record<string, string> = {};
-  let proxyPort: number | null = null;
-  if (!opts.direct) {
-    try {
-      const endpoint = await app.accounts.ensureProxy();
-      proxyEnv = endpoint.env;
-      proxyPort = endpoint.port;
-      printWarnings(app.accounts.warnings);
-      if (endpoint.started)
-        process.stderr.write(`csr: started TeamClaude ${endpoint.version ?? ''} on ${endpoint.baseUrl}\n`);
-    } catch (err) {
-      if (err instanceof ProxyUnavailableError && config.runtime.proxyDownPolicy === 'direct') {
-        process.stderr.write(
-          `csr: warning: ${err.message} — running claude directly (no account rotation)\n`,
-        );
-      } else {
-        throw err;
-      }
-    }
-  }
-  const model = opts.model ?? config.models.default;
-  const args = buildClaudeArgs({
-    model,
-    fallbacks: config.models.fallbacks,
-    ...(promptWords.length ? { prompt: promptWords.join(' ') } : {}),
+  const result = await runClaudeSession(app, {
+    model: opts.model ?? config.models.default,
+    buildArgs: (model) =>
+      buildClaudeArgs({
+        model,
+        fallbacks: config.models.fallbacks,
+        ...(promptWords.length ? { prompt: promptWords.join(' ') } : {}),
+        passthrough,
+      }),
+    ...(opts.direct ? { direct: true } : {}),
     passthrough,
+    cwd: process.cwd(),
+    warn: (m) => printWarnings([m]),
   });
-  const spec = { claudeBin: config.runtime.claudeBin, args, cwd: process.cwd(), env: proxyEnv };
-  printWarnings(buildChildEnv(spec).warnings);
-  const watcher =
-    proxyPort !== null && config.runtime.statusPollMs > 0
-      ? watchSwitches({
-          adapter: app.adapter,
-          port: proxyPort,
-          log: new SwitchEventLog(switchLogPath(app)),
-          intervalMs: config.runtime.statusPollMs,
-          logger: app.logger,
-        })
-      : null;
-  const result = await launchClaude(spec, app.logger).finally(() => watcher?.stop());
-  process.exitCode = result.exitCode ?? (result.signal ? 128 + 1 : 1);
+  process.exitCode = exitCodeOf(result);
+}
+
+function exitCodeOf(result: { exitCode: number | null; signal: NodeJS.Signals | null }): number {
+  return result.exitCode ?? (result.signal ? 128 + (osConstants.signals[result.signal] ?? 1) : 1);
+}
+
+function formatAgo(ms: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return `${s}s ago`;
+  if (s < 3600) return `${Math.round(s / 60)}m ago`;
+  if (s < 172_800) return `${Math.round(s / 3600)}h ago`;
+  return `${Math.round(s / 86_400)}d ago`;
+}
+
+export function formatSessionTable(sessions: CsrSession[], now = Date.now()): string {
+  if (sessions.length === 0) return 'No sessions yet. Start one with: csr';
+  const header = ['ID', 'STATUS', 'LAST SEEN', 'TURNS', 'MODEL', 'ACCOUNT', 'DIRECTORY'];
+  const rows = sessions.map((s) => [
+    s.csrId.slice(0, 8),
+    s.status === 'exited' && s.exitCode ? `exited ${s.exitCode}` : s.status,
+    formatAgo(s.lastSeenAt, now),
+    String(s.turns),
+    s.model ?? '—',
+    s.lastAccount ?? '—',
+    s.cwd,
+  ]);
+  const widths = header.map((h, i) => Math.max(h.length, ...rows.map((r) => r[i]!.length)));
+  return [header, ...rows]
+    .map((cells) =>
+      cells
+        .map((c, i) => (i === cells.length - 1 ? c : c.padEnd(widths[i]!)))
+        .join('  ')
+        .trimEnd(),
+    )
+    .join('\n');
+}
+
+async function readStdin(timeoutMs: number): Promise<string> {
+  if (process.stdin.isTTY) return '';
+  return new Promise((resolveRead) => {
+    let data = '';
+    const timer = setTimeout(() => resolveRead(data), timeoutMs);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c: string) => (data += c));
+    process.stdin.on('end', () => {
+      clearTimeout(timer);
+      resolveRead(data);
+    });
+    process.stdin.on('error', () => {
+      clearTimeout(timer);
+      resolveRead(data);
+    });
+  });
+}
+
+/**
+ * `csr hook <event>`: called by Claude Code. Fail-open: whatever goes wrong,
+ * it exits 0 with no output, so Claude Code carries on. It loads no config
+ * (a broken config file must not break a session) — only CSR_HOME.
+ */
+async function hookAction(name: string, opts: { window?: string }) {
+  let logger: Logger = silentLogger();
+  try {
+    const paths = resolveCsrPaths(process.env);
+    try {
+      logger = createLogger({ logsDir: paths.logsDir });
+    } catch {
+      /* no log dir: carry on without logging */
+    }
+    if (!(name in HOOK_EVENTS)) throw new Error(`unknown hook ${name}`);
+    const raw = await readStdin(3000);
+    const input = (raw.trim() ? JSON.parse(raw) : {}) as HookInput;
+    const db = openDb(paths.dbPath);
+    try {
+      const res = handleHook(name as HookName, input, {
+        registry: new SessionRegistry(db),
+        ledger: new ToolLedger(db),
+        ...(process.env.CSR_SESSION_ID ? { csrSessionId: process.env.CSR_SESSION_ID } : {}),
+        repeatWindowMs: Math.max(0, Number(opts.window ?? 30)) * 60_000,
+      });
+      if (res.stdout) process.stdout.write(`${res.stdout}\n`);
+      logger.debug({ hook: name, session: input.session_id, note: res.note }, 'hook');
+    } finally {
+      db.close();
+    }
+  } catch (err) {
+    logger.warn({ hook: name, err: (err as Error).message }, 'hook failed (ignored)');
+  }
+  process.exitCode = 0;
 }
 
 export function buildProgram(passthrough: string[]): Command {
@@ -186,6 +246,8 @@ export function buildProgram(passthrough: string[]): Command {
       'Claude Smart Runtime — Claude Code with a multi-account pool, model routing and usage tracking',
     )
     .version(csrVersion(), '-v, --version')
+    // `csr resume --direct` must reach resume's own --direct, not the root's.
+    .enablePositionalOptions()
     .argument('[prompt...]', 'initial prompt passed to Claude Code')
     .option('-m, --model <model>', 'model for this session (overrides config)')
     .option('--direct', 'run claude without the proxy (no account rotation)')
@@ -384,6 +446,57 @@ export function buildProgram(passthrough: string[]): Command {
     .action(async () => reportChange(await ctx().accounts.importClaudeCodeLogin()));
 
   program
+    .command('resume [session]')
+    .description('reopen a csr session (id, id prefix or name; default: the last one here)')
+    .option('--last', 'the most recent session (default when no session is given)')
+    .option('-m, --model <model>', 'model for the resumed session (default: the one it used)')
+    .option('--direct', 'run claude without the proxy (no account rotation)')
+    .action(async (ref: string | undefined, opts: { last?: boolean; model?: string; direct?: boolean }) => {
+      const app = ctx();
+      const registry = new SessionRegistry(app.db());
+      const target = resolveResumeTarget(registry, opts.last ? undefined : ref, process.cwd());
+      process.stderr.write(`csr: resuming ${target.csrId.slice(0, 8)} in ${target.cwd}\n`);
+      const { config } = app.loaded;
+      const result = await runClaudeSession(app, {
+        resume: target,
+        model: opts.model ?? target.model,
+        buildArgs: (model) => buildClaudeArgs({ model, fallbacks: config.models.fallbacks, passthrough }),
+        ...(opts.direct ? { direct: true } : {}),
+        passthrough,
+        cwd: target.cwd,
+        warn: (m) => printWarnings([m]),
+      });
+      process.exitCode = exitCodeOf(result);
+    });
+
+  program
+    .command('sessions')
+    .description('list csr sessions (this directory by default)')
+    .option('-a, --all', 'every directory')
+    .option('-n, --limit <n>', 'how many', '20')
+    .option('--json', 'machine-readable output')
+    .action((opts: { all?: boolean; limit: string; json?: boolean }) => {
+      const app = ctx();
+      const registry = new SessionRegistry(app.db());
+      registry.reconcile();
+      const list = registry.list({
+        ...(opts.all ? {} : { cwd: process.cwd() }),
+        limit: Math.max(1, Number(opts.limit) || 20),
+      });
+      process.stdout.write(
+        opts.json ? `${JSON.stringify(list, null, 2)}\n` : `${formatSessionTable(list)}\n`,
+      );
+    });
+
+  program
+    .command('hook <event>', { hidden: true })
+    .description(
+      'Claude Code hook entry point (session-start, stop, session-end, pre-tool-use, post-tool-use)',
+    )
+    .option('--window <minutes>', 'repeat window for pre-tool-use')
+    .action(hookAction);
+
+  program
     .command('status')
     .description('proxy, rotation settings, accounts and recent account switches')
     .option('--json', 'machine-readable output (no tokens)')
@@ -394,7 +507,7 @@ export function buildProgram(passthrough: string[]): Command {
       const rows = await app.accounts.list();
       const current = health.ok ? currentAccountName(await app.adapter.status(port)) : null;
       const sync = await app.accounts.syncSettings({ dryRun: true });
-      const switches = new SwitchEventLog(switchLogPath(app)).recent(5);
+      const switches = new SwitchEventLog(app.db()).recent(5);
       if (opts.json) {
         process.stdout.write(
           `${JSON.stringify(

@@ -144,3 +144,52 @@ Integration (`test/integration/rotation.test.ts`, TeamClaude 1.1.32 thật, toke
 - **TEST #7 phía proxy không kiểm thử được offline**: TeamClaude 1.1.32 cố định endpoint refresh `https://platform.claude.com/v1/oauth/token` (không có biến cấu hình), nên test refresh sẽ gửi token giả ra Internet — trái quy tắc test. Đã kiểm thử phía CSR: account `error` ⇒ bảng hiển thị lý do và `csr accounts relogin <tên>` (unit). Kiểm chứng thực tế khi có account thật.
 - `currentAccount` là của cả proxy, không theo từng session; switch events phản ánh account proxy đang ưu tiên. Ghi theo session ở Phase 4 (SQLite + hooks).
 - Một lần đổi diễn ra và quay lại giữa hai lần poll (5 s) có thể không được ghi.
+
+## Phase 4 — Session continuity ✅ (2026-12-02)
+
+Quyết định của người dùng (TD-08): SQLite dùng `node:sqlite` có sẵn ⇒ yêu cầu Node ≥ 22.13 (`package.json` engines, `csr doctor`).
+
+| Hạng mục | Kết quả |
+|---|---|
+| `csr.db` | `~/.csr/csr.db` (600), WAL, `busy_timeout` 5 s, migration theo `user_version` trong `BEGIN IMMEDIATE`; bảng `sessions`, `tool_ledger`, `switch_events` (switch events chuyển từ JSONL sang đây). Từ chối db của bản csr mới hơn |
+| Registry | Mỗi `csr` sinh UUID, truyền `claude --session-id`; trạng thái running/exited/crashed, exit code/signal, pid, số lượt (Stop hook), account cuối (status proxy). `/clear` ⇒ SessionStart cập nhật `claude_session_id`. Session `running` mà process csr đã mất ⇒ `crashed` (reconcile mỗi lần chạy) |
+| Resume | `csr resume [id|prefix|tên] [--last] [-m] [--direct] [-- args]` ⇒ `claude --resume <id>` trong đúng `cwd`, model cũ (hoặc override). Lỗi rõ khi: không có session, id mơ hồ, session đang chạy (process sống), thư mục không còn, Claude Code không có transcript |
+| Hooks (TD-06) | `~/.csr/sessions/<id>/settings.json` truyền bằng `--settings`; 5 hook gọi `csr hook <event>` (path quote an toàn cho dấu cách và `'`). `csr hook` không nạp config, luôn exit 0, lỗi chỉ ghi log |
+| Ledger | PostToolUse ghi `sha256(tool + input)` cho Bash/Write/Edit/MultiEdit/NotebookEdit/`mcp__*` (bỏ `description`/`timeout` của Bash); không lưu input. PreToolUse: cùng hash đã chạy trong `repeatWarnMinutes` (30) cùng session ⇒ `additionalContext` nhắc model, không chặn, không tự chạy lại |
+| `csr sessions` | Bảng ID / trạng thái / lần cuối / số lượt / model / account / thư mục; `--all`, `--json` |
+| Doctor | Node ≥ 22.13; `csr.db` mode 600 |
+
+### Kiểm chứng TD-06 trên Claude Code 2.1.334 (không dùng account thật)
+`claude -p` với `HOME`/`CLAUDE_CONFIG_DIR` tạm, `ANTHROPIC_API_KEY` giả, `ANTHROPIC_BASE_URL` → server giả lập 127.0.0.1. Đã xác nhận mock chỉ nhận `x-api-key` giả, không có header `Authorization` (Keychain không bị dùng).
+- Hook trong `--settings` và hook trong `~/.claude/settings.json` (của "người dùng") **đều chạy**.
+- `additionalContext` của PreToolUse xuất hiện trong request kế tiếp gửi lên API (model nhận được).
+- `--session-id` được giữ; transcript ở `<config>/projects/<cwd, ký tự không phải chữ/số → '-'>/<id>.jsonl`.
+
+### Lỗi phát hiện nhờ test và đã sửa
+- tsup bỏ tiền tố `node:` ⇒ `dist/cli.js` import gói `sqlite` không tồn tại, **toàn bộ CLI build hỏng** (unit test chạy source nên không thấy). Sửa: `removeNodeProtocol: false`; integration/e2e giờ build trước và chạy `dist/`.
+- `csr hook` thoát 1 khi không tạo được thư mục log (logger tạo ngoài `try`). Sửa: fail-open hoàn toàn.
+- `csr resume --direct` bị lệnh gốc "nuốt" `--direct` ⇒ resume cố khởi động proxy. Sửa: `enablePositionalOptions()`.
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 12 passed (12) · Tests 97 passed (97)  (~46 s, gồm e2e)
+$ csr sessions → "No sessions yet. Start one with: csr"
+$ csr resume   → "No csr session to resume yet." (exit 6)
+$ csr doctor   → ✔ csr.db ~/.csr/csr.db mode 600
+```
+
+| Test | TEST_PLAN | Loại | Kết quả |
+|---|---|---|---|
+| Proxy restart: request đang bay bị cắt, client retry thành công; 4 session giữ đúng account sau restart (`persistSessionAffinity`) | #8 | Int (TeamClaude thật) | ✅ |
+| `csr --direct -- -p …` ⇒ session `exited`, turns 1, có transcript; `csr resume --last` chạy từ thư mục khác ⇒ quay về đúng cwd, cùng session id, request chứa hội thoại cũ, turns 2 | #9, #10 | E2E (Claude Code thật) | ✅ |
+| `csr resume zzzz` ⇒ "No session matches" (exit 6); session không có transcript ⇒ lỗi rõ | #10 | E2E + Unit | ✅ |
+| 2 session × 15 lần (PostToolUse + Stop) = 60 process hook song song: không lỗi lock, ledger/turns tách đúng session | #11 | Int | ✅ |
+| Quota 429 trước header ⇒ TeamClaude chuyển A→B, Claude Code không thấy lỗi; registry ghi `last_account = acct-b` | #12 (trước header) | E2E qua proxy | ✅ |
+| Stream bị cắt sau header ⇒ Claude Code tự retry; API nhận đúng 2 request (proxy/CSR không gửi lại) | #12 (sau header) | E2E qua proxy | ✅ |
+| Model chạy cùng lệnh Bash 2 lần ⇒ lần 2 model nhận cảnh báo; ledger 2 dòng, không chứa lệnh | #16 | E2E (Claude Code thật) | ✅ |
+| Hook fail-open: JSON hỏng, event lạ, CSR_HOME không ghi được ⇒ exit 0, không output | — | Int | ✅ |
+
+### Giới hạn (ghi rõ)
+- #12: CSR không thấy lỗi stream sau header (nằm giữa TeamClaude và Claude Code); bằng chứng "không resend" là số request API nhận được. Ghi sự kiện lỗi stream để Phase 7 (usage/transcript).
+- E2E dùng `claude -p` (không tương tác). Phiên tương tác thật với account thật nên được thử tay một lần khi có account trong pool.
+- `currentAccount` của proxy là của cả proxy: `last_account` của session có thể sai khi nhiều session chạy song song trên nhiều account.

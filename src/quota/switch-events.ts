@@ -1,8 +1,7 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
-import { dirname } from 'node:path';
 import type { TeamClaudeAdapter, TeamClaudeStatus } from '../adapters/teamclaude.js';
 import type { Logger } from '../logging/logger.js';
 import { silentLogger } from '../logging/logger.js';
+import type { Db } from '../store/db.js';
 
 /** One observed change of the account TeamClaude prefers. Names only; no token, no request content. */
 export interface SwitchEvent {
@@ -21,41 +20,79 @@ export interface SwitchEvent {
 /** Two csr sessions watching one proxy see the same switch: drop a repeat seen within this window. */
 const DEDUPE_MS = 60_000;
 
+interface Row {
+  at: number;
+  from_account: string | null;
+  to_account: string | null;
+  from_status: string | null;
+  from_unavailable: string | null;
+  from_util5h: number | null;
+  from_util7d: number | null;
+  observer: number;
+}
+
+const fromRow = (r: Row): SwitchEvent => ({
+  at: new Date(r.at).toISOString(),
+  from: r.from_account,
+  to: r.to_account,
+  ...(r.from_status != null ? { fromStatus: r.from_status } : {}),
+  ...(r.from_unavailable != null ? { fromUnavailable: r.from_unavailable } : {}),
+  ...(r.from_util5h !== null || r.from_util7d !== null
+    ? { fromUtil5h: r.from_util5h, fromUtil7d: r.from_util7d }
+    : {}),
+  observer: r.observer,
+});
+
+/** Account switches in csr.db (table switch_events). */
 export class SwitchEventLog {
-  constructor(readonly path: string) {}
+  constructor(private readonly db: Db) {}
 
   read(): SwitchEvent[] {
-    if (!existsSync(this.path)) return [];
-    const out: SwitchEvent[] = [];
-    for (const line of readFileSync(this.path, 'utf8').split('\n')) {
-      if (!line.trim()) continue;
-      try {
-        out.push(JSON.parse(line) as SwitchEvent);
-      } catch {
-        /* a torn line from a crash: skip it */
-      }
-    }
-    return out;
+    return (this.db.prepare('SELECT * FROM switch_events ORDER BY at, id').all() as unknown as Row[]).map(
+      fromRow,
+    );
   }
 
   recent(n: number): SwitchEvent[] {
-    return this.read().slice(-n);
+    const rows = this.db
+      .prepare('SELECT * FROM switch_events ORDER BY at DESC, id DESC LIMIT ?')
+      .all(n) as unknown as Row[];
+    return rows.reverse().map(fromRow);
   }
 
-  /** Append unless the same transition was recorded moments ago. Returns whether it was written. */
+  /** Insert unless the same transition was recorded moments ago. Returns whether it was written. */
   record(ev: SwitchEvent): boolean {
-    const last = this.read().at(-1);
-    if (
-      last &&
-      last.from === ev.from &&
-      last.to === ev.to &&
-      Math.abs(Date.parse(ev.at) - Date.parse(last.at)) < DEDUPE_MS
-    ) {
-      return false;
+    const at = Date.parse(ev.at);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const dup = this.db
+        .prepare(
+          `SELECT 1 FROM switch_events WHERE from_account IS ? AND to_account IS ? AND ABS(at - ?) < ? LIMIT 1`,
+        )
+        .get(ev.from, ev.to, at, DEDUPE_MS);
+      if (!dup) {
+        this.db
+          .prepare(
+            `INSERT INTO switch_events (at, from_account, to_account, from_status, from_unavailable, from_util5h,
+             from_util7d, observer) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            at,
+            ev.from,
+            ev.to,
+            ev.fromStatus ?? null,
+            ev.fromUnavailable ?? null,
+            ev.fromUtil5h ?? null,
+            ev.fromUtil7d ?? null,
+            ev.observer,
+          );
+      }
+      this.db.exec('COMMIT');
+      return !dup;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
     }
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    appendFileSync(this.path, `${JSON.stringify(ev)}\n`, { mode: 0o600 });
-    return true;
   }
 }
 

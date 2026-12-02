@@ -17,7 +17,9 @@ Kiểm tra: `csr config print`, `csr config explain runtime.clientMode`, `csr co
 | `clientMode` | `base-url` \| `mitm` · `base-url` | Cách `claude` tới proxy: `ANTHROPIC_BASE_URL` hoặc `HTTPS_PROXY`+CA (TD-05). Env: `CSR_CLIENT_MODE` |
 | `proxyDownPolicy` | `fail` \| `direct` · `fail` | Khi không khởi động được proxy: dừng, hoặc chạy `claude` trực tiếp (không xoay account). Env: `CSR_PROXY_DOWN_POLICY` |
 | `onAllExhausted` | `notify` \| `hold` · `notify` | Khi mọi account hết quota: `notify` = Claude Code nhận 429 ngay (TeamClaude `holdSeconds: 0`); `hold` = request chờ tối đa `accounts.holdSeconds` cho tới khi có account rảnh |
-| `statusPollMs` | int ≥ 0 · `5000` | Chu kỳ `csr` hỏi proxy trong lúc chạy session để ghi sự kiện đổi account vào `~/.csr/events/switch-events.jsonl`; `0` = tắt |
+| `statusPollMs` | int ≥ 0 · `5000` | Chu kỳ `csr` hỏi proxy trong lúc chạy session để ghi sự kiện đổi account vào bảng `switch_events` của `~/.csr/csr.db`; `0` = tắt |
+| `sessionHooks` | bool · `true` | Mỗi lần chạy, truyền `claude --settings ~/.csr/sessions/<id>/settings.json` chứa hook của CSR (SessionStart, Stop, SessionEnd, PreToolUse, PostToolUse). Không sửa `~/.claude` |
+| `repeatWarnMinutes` | 0–1440 · `30` | PreToolUse nhắc model khi cùng một lệnh có side effect (Bash, Write, Edit, MultiEdit, NotebookEdit, `mcp__*`) đã chạy thành công trong khoảng này cùng session; `0` = tắt. Không chặn lệnh |
 | `claudeBin` | string · `claude` | Đường dẫn / tên lệnh Claude Code. Env: `CSR_CLAUDE_BIN` |
 | `teamclaude.version` | string · `1.1.32` | Phiên bản TeamClaude được pin |
 | `teamclaude.port` | 1024–65535 · `3456` | Port cho config TeamClaude mới; nếu config TeamClaude đã có `proxy.port` thì giá trị đó thắng (có cảnh báo). Env: `CSR_PROXY_PORT` |

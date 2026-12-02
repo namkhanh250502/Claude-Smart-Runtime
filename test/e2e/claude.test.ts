@@ -1,0 +1,187 @@
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ToolLedger } from '../../src/session/ledger.js';
+import { SessionRegistry } from '../../src/session/registry.js';
+import { findTranscript } from '../../src/session/transcript.js';
+import { openDb } from '../../src/store/db.js';
+import { FAKE_API_KEY, startMockClaudeApi, type MockClaudeApi } from '../helpers/mock-claude-api.js';
+import { fakeAccount, freePort, hasVendoredTeamClaude, VENDOR_DIR } from '../helpers/sandbox.js';
+
+/**
+ * End to end with the real Claude Code CLI. Isolation: a temporary HOME and
+ * CLAUDE_CONFIG_DIR (the user's ~/.claude is never read), a made-up API key,
+ * and every request goes to a mock on 127.0.0.1 — the mock records any other
+ * credential, and each test asserts there was none.
+ */
+const CLI = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+const hasClaude = spawnSync('claude', ['--version'], { stdio: 'ignore' }).status === 0;
+
+interface Env {
+  root: string;
+  home: string;
+  work: string;
+  csrHome: string;
+  env: NodeJS.ProcessEnv;
+}
+
+function makeEnv(apiUrl: string): Env {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'csr-e2e-')));
+  const home = join(root, 'home');
+  const work = join(root, "work dir's");
+  const csrHome = join(home, '.csr');
+  mkdirSync(work, { recursive: true });
+  mkdirSync(join(csrHome, 'config'), { recursive: true, mode: 0o700 });
+  const env: NodeJS.ProcessEnv = {
+    PATH: process.env.PATH,
+    HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    CSR_HOME: csrHome,
+    TERM: 'dumb',
+    ANTHROPIC_API_KEY: FAKE_API_KEY,
+    ANTHROPIC_BASE_URL: apiUrl,
+    DISABLE_TELEMETRY: '1',
+    DISABLE_ERROR_REPORTING: '1',
+    DISABLE_AUTOUPDATER: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
+  };
+  return { root, home, work, csrHome, env };
+}
+
+function csr(
+  e: Env,
+  args: string[],
+  cwd = e.work,
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI, ...args], {
+      cwd,
+      env: e.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    const timer = setTimeout(() => child.kill('SIGKILL'), 100_000);
+    child.on('error', reject);
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, stdout, stderr });
+    });
+  });
+}
+
+const msgText = (r: { text: string }) => r.text;
+
+describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)', () => {
+  let api: MockClaudeApi;
+  let e: Env;
+
+  beforeEach(async () => {
+    api = await startMockClaudeApi();
+    e = makeEnv(api.url);
+  });
+  afterEach(async () => {
+    await csr(e, ['proxy', 'stop']).catch(() => undefined);
+    expect(api.foreignCredentials).toEqual([]);
+    await api.close();
+    rmSync(e.root, { recursive: true, force: true });
+  });
+
+  it('registers the session, then `csr resume --last` reopens the same conversation in its directory (TEST #9, #10)', async () => {
+    api.script = (n) => ({ kind: 'text', text: n === 1 ? 'first answer' : 'second answer' });
+    const first = await csr(e, ['--direct', '--', '-p', 'remember the word avocado']);
+    expect(first.stderr).not.toMatch(/error/i);
+    expect(first.code).toBe(0);
+    expect(first.stdout).toContain('first answer');
+
+    const db = openDb(join(e.csrHome, 'csr.db'));
+    const registry = new SessionRegistry(db);
+    const [s] = registry.list({ limit: 5 });
+    expect(s).toMatchObject({ status: 'exited', exitCode: 0, cwd: e.work, turns: 1 });
+    expect(findTranscript(s!.claudeSessionId, e.work, e.env)).not.toBeNull();
+
+    // Resume from another directory: csr goes back to the session's own.
+    const second = await csr(e, ['resume', '--last', '--direct', '--', '-p', 'what was the word?'], e.home);
+    expect(second.code).toBe(0);
+    expect(second.stdout).toContain('second answer');
+    expect(second.stderr).toContain(`resuming ${s!.csrId.slice(0, 8)}`);
+    const resumedReq = api.mainRequests().at(-1)!;
+    expect(msgText(resumedReq)).toContain('remember the word avocado');
+    const after = new SessionRegistry(openDb(join(e.csrHome, 'csr.db'))).get(s!.csrId)!;
+    expect(after).toMatchObject({ status: 'exited', turns: 2, claudeSessionId: s!.claudeSessionId });
+    expect(registry.list({ limit: 5 })).toHaveLength(1);
+
+    const missing = await csr(e, ['resume', 'zzzz', '--direct']);
+    expect(missing.code).toBe(6);
+    expect(missing.stderr).toMatch(/No session matches "zzzz"/);
+  });
+
+  it('warns the model when it repeats a side-effecting command (TEST #16)', async () => {
+    api.script = (n) =>
+      n <= 2
+        ? { kind: 'tool_use', name: 'Bash', input: { command: 'echo side-effect', description: `run ${n}` } }
+        : { kind: 'text', text: 'done' };
+    const res = await csr(e, ['--direct', '--', '-p', 'run it', '--allowedTools', 'Bash(echo:*)']);
+    expect(res.code).toBe(0);
+    const main = api.mainRequests();
+    expect(main).toHaveLength(3);
+    // After the first run: no warning. Before the second identical run: the warning reached the model.
+    expect(msgText(main[1]!)).not.toContain('already ran successfully');
+    expect(msgText(main[2]!)).toContain('this exact Bash call already ran successfully once');
+    const db = openDb(join(e.csrHome, 'csr.db'));
+    const [s] = new SessionRegistry(db).list();
+    expect(new ToolLedger(db).count(s!.claudeSessionId)).toBe(2);
+    // The ledger keeps hashes only.
+    expect(JSON.stringify(db.prepare('SELECT * FROM tool_ledger').all())).not.toContain('side-effect');
+  });
+
+  describe.skipIf(!hasVendoredTeamClaude)('through the TeamClaude proxy', () => {
+    async function withPool() {
+      symlinkSync(VENDOR_DIR, join(e.csrHome, 'vendor'));
+      const tcDir = join(e.csrHome, 'teamclaude');
+      mkdirSync(tcDir, { recursive: true, mode: 0o700 });
+      const port = await freePort();
+      writeFileSync(
+        join(tcDir, 'teamclaude.json'),
+        JSON.stringify({
+          proxy: { port },
+          upstream: api.url,
+          autoUpdate: false,
+          accounts: [fakeAccount('a'), fakeAccount('b')],
+        }),
+        { mode: 0o600 },
+      );
+      writeFileSync(join(e.csrHome, 'config', 'runtime.yaml'), 'statusPollMs: 200\n');
+    }
+    const accountOf = (r: { credential: string }) => r.credential.slice(-1);
+
+    it('fails over before the response header without Claude Code noticing (TEST #12, before header)', async () => {
+      await withPool();
+      api.script = (n, req) =>
+        accountOf(req) === 'A' ? { kind: 'quota-rejected' } : { kind: 'text', text: `served ${n}` };
+      const res = await csr(e, ['--', '-p', 'hello']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toMatch(/served \d/);
+      expect(api.mainRequests().map(accountOf)).toEqual(['A', 'B']);
+      const s = new SessionRegistry(openDb(join(e.csrHome, 'csr.db'))).list()[0]!;
+      expect(s.lastAccount).toBe('acct-b');
+    });
+
+    it('a stream cut after the header reaches Claude Code, which retries; neither csr nor the proxy resends (TEST #12, after header)', async () => {
+      await withPool();
+      api.script = (n) => (n === 1 ? { kind: 'cut-after-header' } : { kind: 'text', text: 'recovered' });
+      const res = await csr(e, ['--', '-p', 'hello']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('recovered');
+      const main = api.mainRequests();
+      // One cut attempt, one retry by Claude Code: nothing in between sent it again.
+      expect(main).toHaveLength(2);
+      expect(msgText(main[1]!)).toContain('hello');
+    });
+  });
+});

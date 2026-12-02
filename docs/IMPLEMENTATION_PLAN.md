@@ -24,14 +24,14 @@ Các bước có ⚠️ **cần xác nhận của người dùng trước khi l�
 
 ## Phase 3 — Automatic rotation + Quota (≈1.5 ngày)
 - Cấu hình `switchThreshold`, `holdSeconds`, `distributeSessions`, `persistSessionAffinity` qua `accounts.yaml` → adapter ghi config TeamClaude (⚠️ ghi vào file config TeamClaude: backup trước, dùng lệnh CLI của TeamClaude thay vì sửa file khi có thể).
-- `csr quota`, `csr status`; ghi `switch_events` bằng polling status (Phase 3: JSONL `~/.csr/events/switch-events.jsonl`; chuyển sang SQLite ở Phase 4).
+- `csr quota`, `csr status`; ghi `switch_events` bằng polling status (Phase 3: JSONL; từ Phase 4 trong bảng `switch_events` của `csr.db`).
 - Integration: mock upstream trả 429 quota / rate-limit / 5xx / hết quota tất cả.
 - **DoD**: TEST #1–#7 (mock) xanh. ✅ 2026-12-02 (TEST #7: phía proxy không mock được vì endpoint refresh token cố định — xem PROGRESS).
 
 ## Phase 4 — Session continuity (≈2 ngày)
 - SQLite registry, `--session-id` UUID, `csr resume`, xử lý crash/exit, `--settings` per-session.
 - Hooks: `SessionStart`, `Stop`, `SessionEnd`, `PostToolUse` ledger, `PreToolUse` cảnh báo lặp.
-- **DoD**: TEST #8–#12, #16 xanh (#12/#16 có cả kiểm chứng thủ công với Claude Code thật).
+- **DoD**: TEST #8–#12, #16 xanh (#12/#16 có cả kiểm chứng thủ công với Claude Code thật). ✅ 2026-12-02: #8, #11 integration; #9, #10, #12, #16 e2e với Claude Code thật (HOME tạm, API key giả, upstream giả lập — không dùng account thật).
 
 ## Phase 5 — Model Router (≈2 ngày)
 - Rule engine + golden set; LLM classifier qua `claude -p` (opt-in); policy override; `--fallback-model`; `--agents` tiering; `csr route`.

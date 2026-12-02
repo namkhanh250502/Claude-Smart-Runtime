@@ -5,6 +5,7 @@ import { AccountManager } from '../../src/accounts/manager.js';
 import type { RotationSettings } from '../../src/accounts/settings.js';
 import { quotaRows, quotaSchema } from '../../src/quota/quota.js';
 import { SwitchEventLog, watchSwitches } from '../../src/quota/switch-events.js';
+import { openDb } from '../../src/store/db.js';
 import { startMockUpstream, type MockUpstream } from '../helpers/mock-upstream.js';
 import { createSandbox, fakeAccount, hasVendoredTeamClaude, type Sandbox } from '../helpers/sandbox.js';
 
@@ -158,7 +159,7 @@ describe.skipIf(!hasVendoredTeamClaude)('rotation and quota (real TeamClaude, mo
   it('records a switch event when quota rotation moves the pool (TEST #4: switch_events +1)', async () => {
     sb = await createSandbox({ upstream: upstream.url, accounts: [fakeAccount('a'), fakeAccount('b')] });
     const ep = await manager(sb, {}).ensureProxy();
-    const log = new SwitchEventLog(join(sb.paths.eventsDir, 'switch-events.jsonl'));
+    const log = new SwitchEventLog(openDb(sb.paths.dbPath));
     const watcher = watchSwitches({ adapter: sb.adapter, port: sb.port, log, intervalMs: 100 });
     await sleep(300);
     expect(log.read()).toHaveLength(0);

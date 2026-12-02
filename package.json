@@ -9,7 +9,7 @@
     "csr": "dist/cli.js"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13"
   },
   "scripts": {
     "build": "tsup",
@@ -20,7 +20,8 @@
     "test": "vitest run --project unit",
     "test:integration": "vitest run --project integration",
     "test:all": "vitest run",
-    "check": "pnpm typecheck && pnpm lint && pnpm test:all"
+    "check": "pnpm typecheck && pnpm lint && pnpm test:all",
+    "test:e2e": "vitest run --project e2e"
   },
   "dependencies": {
     "commander": "^15.1.0",

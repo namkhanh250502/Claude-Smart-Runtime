@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net';
  * behaviour, so a test can make one account quota-rejected while another serves.
  */
 export type Behaviour =
-  | { kind: 'ok'; util5h?: number; util7d?: number }
+  | { kind: 'ok'; util5h?: number; util7d?: number; delayMs?: number }
   | { kind: 'quota-rejected'; window: '5h' | '7d'; resetInSec?: number }
   | { kind: 'rate-limited'; retryAfter: number }
   | { kind: 'overloaded' };
@@ -59,18 +59,23 @@ export async function startMockUpstream(): Promise<MockUpstream> {
       if (b.kind === 'ok') {
         headers['anthropic-ratelimit-unified-5h-utilization'] = String(b.util5h ?? 0.1);
         headers['anthropic-ratelimit-unified-7d-utilization'] = String(b.util7d ?? 0.2);
-        res.writeHead(200, headers);
-        res.end(
-          JSON.stringify({
-            id: 'msg_mock',
-            type: 'message',
-            role: 'assistant',
-            model: 'claude-sonnet-5-5',
-            content: [{ type: 'text', text: 'ok' }],
-            stop_reason: 'end_turn',
-            usage: { input_tokens: 5, output_tokens: 1 },
-          }),
-        );
+        const send = () => {
+          if (res.destroyed) return;
+          res.writeHead(200, headers);
+          res.end(
+            JSON.stringify({
+              id: 'msg_mock',
+              type: 'message',
+              role: 'assistant',
+              model: 'claude-sonnet-5-5',
+              content: [{ type: 'text', text: 'ok' }],
+              stop_reason: 'end_turn',
+              usage: { input_tokens: 5, output_tokens: 1 },
+            }),
+          );
+        };
+        if (b.delayMs) setTimeout(send, b.delayMs);
+        else send();
         return;
       }
       if (b.kind === 'quota-rejected') {

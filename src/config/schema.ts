@@ -24,6 +24,10 @@ export const runtimeSchema = z
     onAllExhausted: z.enum(['notify', 'hold']).default('notify'),
     /** How often (ms) `csr` polls the proxy during a session to record account switches; 0 = off. */
     statusPollMs: z.number().int().min(0).default(5000),
+    /** Register csr's Claude Code hooks (session registry, tool ledger) for each run via --settings. */
+    sessionHooks: z.boolean().default(true),
+    /** Warn the model when the same side-effecting tool call repeats within this many minutes; 0 = off. */
+    repeatWarnMinutes: z.number().int().min(0).max(1440).default(30),
     /** Path to the `claude` executable; resolved on PATH when omitted. */
     claudeBin: z.string().min(1).default('claude'),
     teamclaude: z

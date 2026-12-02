@@ -10,9 +10,9 @@
 - **Hệ quả**: phụ thuộc lịch phát hành của upstream (đổi tên TeamRouter) ⇒ adapter + contract tests; nâng version có chủ đích (`csr proxy upgrade`).
 - **Thay thế đã loại**: claude-swap (swap credential toàn cục, đụng login gốc); claude-lb (fork cũ, không thay đổi code); tự viết proxy (chi phí/rủi ro cao).
 
-## TD-02 · TypeScript + pnpm + Node ≥ 20 — Accepted (2026-12-02)
+## TD-02 · TypeScript + pnpm + Node ≥ 22.13 — Accepted (2026-12-02; Node nâng từ ≥ 20 ở Phase 4 vì TD-08)
 - Repo rỗng nên không có ràng buộc; pnpm 11 có sẵn. ESM, `tsc --noEmit` strict, build bằng `tsup`.
-- Thư viện (đã cài): `commander` 15, `zod` 4, `yaml`, `pino` 10 (+ redaction), dev: TypeScript **5.9** (không dùng 7.x vì typescript-eslint chưa hỗ trợ), `vitest` 5, `eslint` 10 + `typescript-eslint`, `tsup`, `tsx`, `prettier`. Spawn dùng `node:child_process` (bỏ `execa`). `better-sqlite3` thêm ở Phase 4.
+- Thư viện (đã cài): `commander` 15, `zod` 4, `yaml`, `pino` 10 (+ redaction), dev: TypeScript **5.9** (không dùng 7.x vì typescript-eslint chưa hỗ trợ), `vitest` 5, `eslint` 10 + `typescript-eslint`, `tsup`, `tsx`, `prettier`. Spawn dùng `node:child_process` (bỏ `execa`). SQLite dùng `node:sqlite` có sẵn (TD-08), không thêm dependency.
 
 ## TD-03 · Model routing ở cấp session + subagent tiering; per-prompt chỉ advisory — Proposed
 - **Bối cảnh**: đã xác minh hook không thể đổi model main conversation; rewrite `model` ở proxy sẽ lệch với view của Claude Code (context window, thinking, cache) — RESEARCH §5, §7.
@@ -29,16 +29,18 @@
 - MITM đặt `HTTPS_PROXY` cho process `claude` và mọi process con (git, gh, npm trong Bash tool) — đã có cảnh báo trong docs TeamClaude. Base-URL (`ANTHROPIC_BASE_URL`) được Claude Code document cho gateway và giữ OAuth subscription.
 - Đánh đổi: các endpoint hardcode `api.anthropic.com` (vd. Claude Design MCP) không đi qua pool. MITM là opt-in `runtime.clientMode: mitm`.
 
-## TD-06 · Inject cấu hình theo từng lần chạy (`--settings`, `--agents`) — Proposed
+## TD-06 · Inject cấu hình theo từng lần chạy (`--settings`, `--agents`) — Accepted (2026-12-02, hooks)
 - Không merge vào `~/.claude/settings.json` (bài học từ model-router: install ghi đè `model/env`, uninstall không khôi phục).
 - File `~/.csr/sessions/<id>/settings.json` chứa `hooks` + `statusLine` trỏ tới `csr hook …`/`csr statusline`. Settings người dùng vẫn được Claude Code merge bình thường (MCP, skills, hooks của họ giữ nguyên).
-- ❓ Cần kiểm chứng ở Phase 1: thứ tự merge của `--settings` với user/project settings, đặc biệt `statusLine` của người dùng (nếu họ có) — nếu bị ghi đè, CSR chỉ inject statusLine khi người dùng chưa có.
+- ✅ Kiểm chứng trên Claude Code 2.1.334 (HOME tạm, API key giả, upstream giả lập): hook trong `--settings` **cộng thêm** vào hook của người dùng (`~/.claude/settings.json`) — cả hai đều chạy; `additionalContext` của PreToolUse tới được model ở request kế tiếp; `--session-id` được giữ nguyên.
+- ❓ Còn lại cho Phase 7: `statusLine` là giá trị đơn, `--settings` có thể ghi đè statusLine của người dùng — chỉ inject khi người dùng chưa có.
 
 ## TD-07 · Không retry, không rewrite request, không sửa transcript — Accepted (theo yêu cầu)
 - Retry đã có ở TeamClaude (buffered, trước khi trả header) và Claude Code (`CLAUDE_CODE_MAX_RETRIES`). Retry thêm ở CSR = nguy cơ nhân đôi side effect.
 
-## TD-08 · SQLite cho registry & usage — Proposed
+## TD-08 · SQLite cho registry & usage — Accepted (2026-12-02): `node:sqlite` có sẵn
 - Cần query theo session/model/ngày, nhiều process ghi (hook song song) ⇒ SQLite WAL + `busy_timeout`. JSON file sẽ race giữa hook song song (2 session song song — TEST #11).
+- Người dùng chọn `node:sqlite` (không dependency native, không build script) thay vì `better-sqlite3`; đổi lại yêu cầu Node ≥ 22.13. File `~/.csr/csr.db` (600), WAL, `busy_timeout` 5 s, migration theo `PRAGMA user_version` trong `BEGIN IMMEDIATE`. tsup phải giữ tiền tố `node:` (`removeNodeProtocol: false`), nếu không bản build import nhầm gói `sqlite`.
 
 ## TD-09 · Tính năng TeamClaude bị tắt/không hỗ trợ — Accepted
 - `sx` (residential IP để né 429 theo IP): **không dùng** — mang tính né giới hạn.

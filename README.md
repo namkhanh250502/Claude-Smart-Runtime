@@ -10,7 +10,11 @@ csr "giải thích file này"    # kèm prompt đầu tiên
 csr -m opus                  # chọn model cho session
 csr -- --resume <session-id> # mọi tham số sau -- được chuyển thẳng cho claude
 csr --direct                 # chạy claude trực tiếp, không qua proxy
+csr resume                   # mở lại session gần nhất ở thư mục này (hoặc: csr resume <id|tên>, --last)
+csr sessions [--all]         # danh sách session: trạng thái, số lượt, model, account
 ```
+
+Mỗi lần chạy, `csr` cấp một session ID cho Claude Code và ghi vào `~/.csr/csr.db`, nên `csr resume` mở lại đúng hội thoại trong đúng thư mục. Hook của CSR được nạp riêng cho lần chạy đó (`claude --settings …`), không sửa `~/.claude`; hook của bạn vẫn chạy bình thường. Khi model định chạy lại đúng một lệnh có side effect (ví dụ cùng lệnh Bash) trong cùng session, CSR nhắc model kiểm tra kết quả lần trước — không chặn lệnh.
 
 Kiểm tra và điều khiển:
 

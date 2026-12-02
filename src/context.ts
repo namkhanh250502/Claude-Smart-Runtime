@@ -4,6 +4,7 @@ import { desiredSettings } from './accounts/settings.js';
 import { loadConfig, type LoadedConfig } from './config/manager.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { resolveCsrPaths, type CsrPaths } from './paths.js';
+import { openDb, type Db } from './store/db.js';
 
 /** Wires the modules together for one CLI invocation. */
 export interface AppContext {
@@ -12,6 +13,8 @@ export interface AppContext {
   logger: Logger;
   adapter: TeamClaudeAdapter;
   accounts: AccountManager;
+  /** csr.db, opened on first use. */
+  db(): Db;
 }
 
 export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {}): AppContext {
@@ -38,5 +41,13 @@ export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv }
     allowImport: loaded.config.accounts.allowImport,
     rotation: desiredSettings(loaded.config.accounts, loaded.config.runtime),
   });
-  return { paths, loaded, logger, adapter, accounts };
+  let db: Db | undefined;
+  return {
+    paths,
+    loaded,
+    logger,
+    adapter,
+    accounts,
+    db: () => (db ??= openDb(paths.dbPath)),
+  };
 }
