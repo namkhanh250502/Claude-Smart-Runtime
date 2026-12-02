@@ -213,7 +213,7 @@ Secrets: token account do TeamClaude giữ trong file riêng của CSR `~/.csr/t
 | Lỗi | Phát hiện | Xử lý |
 |---|---|---|
 | Proxy không chạy | health check | start; thất bại ⇒ theo `proxyDownPolicy` |
-| Account 429/hết quota | TeamClaude | TeamClaude xoay; CSR ghi `switch_events` |
+| Account 429/hết quota | TeamClaude | TeamClaude xoay; CSR ghi `switch_events` (JSONL ở Phase 3, SQLite từ Phase 4) |
 | Tất cả hết quota | TeamClaude 429 + `/quota` | `notify` (in thời điểm reset sớm nhất) hoặc `hold` |
 | OAuth hết hạn/không refresh | `/teamclaude/status` state `error` | thông báo `csr accounts relogin <name>` |
 | Proxy restart | Claude Code retry | ghi sự kiện; affinity khôi phục nếu `persistSessionAffinity` |

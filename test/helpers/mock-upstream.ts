@@ -7,7 +7,7 @@ import type { AddressInfo } from 'node:net';
  */
 export type Behaviour =
   | { kind: 'ok'; util5h?: number; util7d?: number }
-  | { kind: 'quota-rejected'; window: '5h' | '7d' }
+  | { kind: 'quota-rejected'; window: '5h' | '7d'; resetInSec?: number }
   | { kind: 'rate-limited'; retryAfter: number }
   | { kind: 'overloaded' };
 
@@ -77,7 +77,9 @@ export async function startMockUpstream(): Promise<MockUpstream> {
         headers[`anthropic-ratelimit-unified-${b.window}-status`] = 'rejected';
         headers[`anthropic-ratelimit-unified-${b.window}-utilization`] = '1.0';
         headers['anthropic-ratelimit-unified-status'] = 'rejected';
-        headers['retry-after'] = '3600';
+        const resetIn = b.resetInSec ?? 3600;
+        headers[`anthropic-ratelimit-unified-${b.window}-reset`] = String(now + resetIn);
+        headers['retry-after'] = String(resetIn);
         res.writeHead(429, headers);
         res.end(
           JSON.stringify({

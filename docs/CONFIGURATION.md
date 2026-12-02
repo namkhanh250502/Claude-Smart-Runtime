@@ -16,21 +16,26 @@ Kiểm tra: `csr config print`, `csr config explain runtime.clientMode`, `csr co
 | `schemaVersion` | `1` | Phiên bản schema |
 | `clientMode` | `base-url` \| `mitm` · `base-url` | Cách `claude` tới proxy: `ANTHROPIC_BASE_URL` hoặc `HTTPS_PROXY`+CA (TD-05). Env: `CSR_CLIENT_MODE` |
 | `proxyDownPolicy` | `fail` \| `direct` · `fail` | Khi không khởi động được proxy: dừng, hoặc chạy `claude` trực tiếp (không xoay account). Env: `CSR_PROXY_DOWN_POLICY` |
-| `onAllExhausted` | `notify` \| `hold` · `notify` | Khi mọi account hết quota (áp dụng từ Phase 3) |
+| `onAllExhausted` | `notify` \| `hold` · `notify` | Khi mọi account hết quota: `notify` = Claude Code nhận 429 ngay (TeamClaude `holdSeconds: 0`); `hold` = request chờ tối đa `accounts.holdSeconds` cho tới khi có account rảnh |
+| `statusPollMs` | int ≥ 0 · `5000` | Chu kỳ `csr` hỏi proxy trong lúc chạy session để ghi sự kiện đổi account vào `~/.csr/events/switch-events.jsonl`; `0` = tắt |
 | `claudeBin` | string · `claude` | Đường dẫn / tên lệnh Claude Code. Env: `CSR_CLAUDE_BIN` |
 | `teamclaude.version` | string · `1.1.32` | Phiên bản TeamClaude được pin |
 | `teamclaude.port` | 1024–65535 · `3456` | Port cho config TeamClaude mới; nếu config TeamClaude đã có `proxy.port` thì giá trị đó thắng (có cảnh báo). Env: `CSR_PROXY_PORT` |
 | `teamclaude.configPath` | string · `~/.csr/teamclaude/teamclaude.json` | File config (chứa token, 0600) TeamClaude dùng. Env: `CSR_TEAMCLAUDE_CONFIG` |
 | `teamclaude.startTimeoutMs` | int · `15000` | Thời gian chờ proxy sẵn sàng |
 
-## accounts.yaml (`allowImport` từ Phase 2; các khóa còn lại từ Phase 3)
+## accounts.yaml
+Các khoá rotation được **đồng bộ sang config TeamClaude** mỗi khi `csr` khởi động hoặc dùng proxy (và bằng `csr proxy sync`). `switchThreshold`, `distributeSessions` đi qua CLI của TeamClaude (proxy đang chạy nhận ngay); `holdSeconds`, `persistSessionAffinity` ghi bằng `atomicConfigUpdate` của TeamClaude và chỉ có hiệu lực khi proxy khởi động lại (`csr proxy restart`). Giá trị cũ được snapshot vào `~/.csr/backups/settings-*.json`.
+
 | Key | Mặc định | Ý nghĩa |
 |---|---|---|
-| `switchThreshold` | `0.98` | Mức dùng (0–1) để TeamClaude rời account |
-| `distributeSessions` | `false` | Phân tán conversation mới giữa các account cùng priority |
-| `persistSessionAffinity` | `true` | Giữ pin conversation→account qua restart proxy |
-| `allowImport` | `false` | Cho phép `teamclaude import` (dùng chung login với Claude Code — có thể làm hỏng login gốc) |
-| `priorities` | `{}` | `tên account: số` (nhỏ hơn = ưu tiên hơn) |
+| `switchThreshold` | `0.98` (0.01–1) | Mức dùng để TeamClaude chuyển request mới khỏi account (làm tròn 0.1%) |
+| `distributeSessions` | `off` (`off`\|`on`\|`adaptive`\|`load`; `true`/`false` = `on`/`off`) | Phân tán session mới giữa các account cùng priority |
+| `persistSessionAffinity` | `true` | Giữ pin conversation→account qua restart proxy (tận dụng prompt cache) |
+| `holdSeconds` | `120` (1–3600) | Thời gian chờ tối đa khi `runtime.onAllExhausted: hold` |
+| `allowImport` | `false` | Cho phép `teamclaude import` (dùng chung login với Claude Code — có thể làm hỏng login gốc). Không đặt được từ config project |
+
+Priority từng account đặt bằng `csr accounts priority <tên> <n>` (khoá `priorities` đã bỏ ở Phase 3 để chỉ còn một nguồn).
 
 ## models.yaml
 | Key | Mặc định | Ý nghĩa |

@@ -167,6 +167,17 @@ describe('account output', () => {
     expect(text).not.toMatch(/proxy not running/);
   });
 
+  it('tells the user to relogin an account whose token failed (TEST #7, CSR side)', () => {
+    const [row] = toAccountInfos([{ name: 'old', type: 'oauth' }]);
+    const text = formatAccountTable(
+      [{ ...row!, live: { status: 'error', errorReason: 'refresh token revoked' } }],
+      true,
+    );
+    expect(text).toMatch(/old\s+—\s+0\s+error/);
+    expect(text).toMatch(/old: refresh token revoked/);
+    expect(text).toMatch(/csr accounts relogin old/);
+  });
+
   it('describes added and removed accounts', () => {
     const before = toAccountInfos([{ name: 'a' }, { name: 'b' }]);
     const after = toAccountInfos([{ name: 'a' }, { name: 'c' }]);

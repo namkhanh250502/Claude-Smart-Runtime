@@ -94,7 +94,7 @@ describe('config manager', () => {
     expect(loaded.config.accounts.allowImport).toBe(false);
     // Harmless keys from the same files still apply.
     expect(loaded.config.runtime.clientMode).toBe('mitm');
-    expect(loaded.config.accounts.distributeSessions).toBe(true);
+    expect(loaded.config.accounts.distributeSessions).toBe('on');
     expect(loaded.warnings).toHaveLength(3);
     expect(loaded.warnings.join('\n')).toMatch(
       /runtime\.claudeBin[\s\S]*runtime\.teamclaude[\s\S]*accounts\.allowImport/,

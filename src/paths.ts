@@ -13,6 +13,7 @@ export interface CsrPaths {
   runDir: string;
   sessionsDir: string;
   backupsDir: string;
+  eventsDir: string;
   vendorDir: string;
   teamclaudeDir: string;
 }
@@ -32,6 +33,7 @@ export function resolveCsrPaths(env: NodeJS.ProcessEnv = process.env): CsrPaths 
     runDir: join(home, 'run'),
     sessionsDir: join(home, 'sessions'),
     backupsDir: join(home, 'backups'),
+    eventsDir: join(home, 'events'),
     vendorDir: join(home, 'vendor'),
     teamclaudeDir: join(home, 'teamclaude'),
   };

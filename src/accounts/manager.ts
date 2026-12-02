@@ -3,8 +3,16 @@ import { CsrError, ProxyUnavailableError } from '../errors.js';
 import type { Logger } from '../logging/logger.js';
 import { silentLogger } from '../logging/logger.js';
 import {
+  actualSettings,
+  diffSettings,
+  thresholdPercentArg,
+  type RotationSettings,
+  type SettingChange,
+} from './settings.js';
+import {
   enforcePermissions,
   snapshotAccounts,
+  writeSnapshot,
   type AccountInfo,
   type PermissionFix,
   type Snapshot,
@@ -30,6 +38,18 @@ export interface AccountManagerDeps {
   backupsDir?: string;
   /** accounts.allowImport: `teamclaude import` shares Claude Code's own login (RESEARCH R2). */
   allowImport?: boolean;
+  /** Rotation settings CSR keeps TeamClaude's config in line with (accounts.yaml). Omitted = leave them alone. */
+  rotation?: RotationSettings;
+}
+
+export interface SettingsSync {
+  /** false when TeamClaude has no config yet (no account added): nothing to sync. */
+  configExists: boolean;
+  changes: SettingChange[];
+  applied: boolean;
+  /** Startup-only keys changed while the proxy runs: they apply after `csr proxy restart`. */
+  restartNeeded: boolean;
+  snapshot?: string;
 }
 
 /** An account as `csr accounts` shows it: config metadata plus the live proxy view when it runs. */
@@ -83,6 +103,17 @@ export class AccountManager {
     const port = this.resolvePort();
 
     const health = await adapter.health(port);
+    if (summary.exists && summary.accountCount > 0) {
+      const sync = await this.syncSettings({ proxyRunning: health.ok });
+      if (sync.restartNeeded) {
+        this.warnings.push(
+          `TeamClaude settings changed (${sync.changes
+            .filter((c) => c.startupOnly)
+            .map((c) => c.key)
+            .join(', ')}); they apply after \`csr proxy restart\`.`,
+        );
+      }
+    }
     let started = false;
     let version = health.version;
     if (!health.ok) {
@@ -110,6 +141,56 @@ export class AccountManager {
       env,
       started,
       ...(version ? { version } : {}),
+    };
+  }
+
+  /**
+   * Bring TeamClaude's rotation settings in line with accounts.yaml. Uses
+   * TeamClaude's CLI where a command exists (threshold, distribute; the running
+   * server reloads them) and its atomicConfigUpdate for the rest. The previous
+   * values are snapshotted first. `dryRun` only reports the differences.
+   */
+  async syncSettings(opts: { dryRun?: boolean; proxyRunning?: boolean } = {}): Promise<SettingsSync> {
+    const { adapter, rotation, backupsDir } = this.deps;
+    const raw = rotation ? adapter.readRotationSettings() : null;
+    if (!rotation || !raw)
+      return { configExists: raw !== null, changes: [], applied: false, restartNeeded: false };
+    const actual = actualSettings(raw);
+    const changes = diffSettings(actual, rotation);
+    if (opts.dryRun || changes.length === 0) {
+      return { configExists: true, changes, applied: false, restartNeeded: false };
+    }
+
+    const snapshot = backupsDir
+      ? writeSnapshot(backupsDir, 'settings', 'sync', { settings: actual })
+      : undefined;
+    this.log.info({ keys: changes.map((c) => c.key), snapshot }, 'settings sync');
+    const has = (k: keyof RotationSettings) => changes.some((c) => c.key === k);
+    const cli = async (args: string[]) => {
+      const res = await adapter.runCli(args, { timeoutMs: 30_000 });
+      if (res.code !== 0) {
+        throw new AccountOperationError(
+          `teamclaude ${args.join(' ')} failed (exit ${res.code})${res.output ? `:\n${res.output}` : ''}`,
+          snapshot ? `Settings before the change: ${snapshot}` : undefined,
+        );
+      }
+    };
+    if (has('switchThreshold')) await cli(['threshold', thresholdPercentArg(rotation.switchThreshold)]);
+    if (has('distributeSessions')) await cli(['distribute', rotation.distributeSessions]);
+    if (has('holdSeconds') || has('persistSessionAffinity')) {
+      await adapter.updateStartupSettings({
+        ...(has('holdSeconds') ? { holdSeconds: rotation.holdSeconds } : {}),
+        ...(has('persistSessionAffinity') ? { persistSessionAffinity: rotation.persistSessionAffinity } : {}),
+      });
+    }
+    enforcePermissions(adapter.configPath);
+    const proxyRunning = opts.proxyRunning ?? (await adapter.health(this.resolvePort())).ok;
+    return {
+      configExists: true,
+      changes,
+      applied: true,
+      restartNeeded: proxyRunning && changes.some((c) => c.startupOnly),
+      ...(snapshot ? { snapshot } : {}),
     };
   }
 

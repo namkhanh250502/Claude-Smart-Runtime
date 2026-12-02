@@ -10,6 +10,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { toAccountInfos, type AccountInfo } from '../accounts/metadata.js';
@@ -26,6 +27,11 @@ export const TEAMCLAUDE_PACKAGE = '@karpeleslab/teamclaude';
 export const TEAMCLAUDE_DEFAULT_PORT = 3456;
 
 export type ClientMode = 'base-url' | 'mitm';
+
+/** Top-level TeamClaude config keys CSR reads for rotation settings. */
+const ROTATION_KEYS = ['switchThreshold', 'distributeSessions', 'holdSeconds', 'persistSessionAffinity'];
+/** Keys CSR writes through atomicConfigUpdate (no TeamClaude CLI command exists for them). */
+const STARTUP_SETTING_KEYS = ['holdSeconds', 'persistSessionAffinity'];
 
 export interface TeamClaudeOptions {
   paths: CsrPaths;
@@ -225,6 +231,62 @@ export class TeamClaudeAdapter {
     }
     const rows = (raw as { accounts?: unknown } | null)?.accounts;
     return toAccountInfos(Array.isArray(rows) ? rows : []);
+  }
+
+  /**
+   * The top-level rotation settings from TeamClaude's config (see
+   * accounts/settings.ts), or null when there is no config. No other key is kept.
+   */
+  readRotationSettings(): Record<string, unknown> | null {
+    if (!existsSync(this.configPath)) return null;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(this.configPath, 'utf8'));
+    } catch {
+      throw new ProxyUnavailableError(`TeamClaude config at ${this.configPath} is not valid JSON`);
+    }
+    const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const k of ROTATION_KEYS) if (k in obj) out[k] = obj[k];
+    return out;
+  }
+
+  /**
+   * Set settings that have no TeamClaude CLI command, through TeamClaude's own
+   * atomicConfigUpdate: its config lock and atomic write, so a token the running
+   * server rotates meanwhile is not lost. Only allowlisted keys are written, and
+   * the tokens never pass through this process.
+   */
+  async updateStartupSettings(patch: {
+    holdSeconds?: number;
+    persistSessionAffinity?: boolean;
+  }): Promise<void> {
+    if (!existsSync(this.entryPath)) {
+      throw new DependencyMissingError(
+        `TeamClaude ${this.opts.version} is not installed under ${this.opts.paths.vendorDir}`,
+        'Run `csr proxy install`.',
+      );
+    }
+    const configModule = pathToFileURL(join(dirname(this.entryPath), 'config.js')).href;
+    const script = [
+      'const [mod, json] = process.argv.slice(1);',
+      'const { atomicConfigUpdate } = await import(mod);',
+      'const patch = JSON.parse(json);',
+      `const allowed = ${JSON.stringify(STARTUP_SETTING_KEYS)};`,
+      'await atomicConfigUpdate((c) => { for (const k of allowed) if (k in patch) c[k] = patch[k]; });',
+    ].join('\n');
+    const clean: Record<string, unknown> = {};
+    for (const k of STARTUP_SETTING_KEYS) if (k in patch) clean[k] = patch[k as keyof typeof patch];
+    this.log.info({ keys: Object.keys(clean) }, 'teamclaude config update');
+    await execFileAsync(
+      this.opts.nodeBin ?? process.execPath,
+      ['--input-type=module', '-e', script, configModule, JSON.stringify(clean)],
+      { env: this.teamclaudeEnv(), timeout: 15_000 },
+    ).catch((err: { stderr?: string; message: string }) => {
+      throw new ProxyUnavailableError(
+        `Could not update TeamClaude settings: ${redactString(err.stderr?.trim() || err.message)}`,
+      );
+    });
   }
 
   /**

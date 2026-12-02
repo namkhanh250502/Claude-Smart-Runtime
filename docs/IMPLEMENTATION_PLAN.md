@@ -24,9 +24,9 @@ Các bước có ⚠️ **cần xác nhận của người dùng trước khi l�
 
 ## Phase 3 — Automatic rotation + Quota (≈1.5 ngày)
 - Cấu hình `switchThreshold`, `holdSeconds`, `distributeSessions`, `persistSessionAffinity` qua `accounts.yaml` → adapter ghi config TeamClaude (⚠️ ghi vào file config TeamClaude: backup trước, dùng lệnh CLI của TeamClaude thay vì sửa file khi có thể).
-- `csr quota`, `csr status`; ghi `switch_events` bằng polling status.
+- `csr quota`, `csr status`; ghi `switch_events` bằng polling status (Phase 3: JSONL `~/.csr/events/switch-events.jsonl`; chuyển sang SQLite ở Phase 4).
 - Integration: mock upstream trả 429 quota / rate-limit / 5xx / hết quota tất cả.
-- **DoD**: TEST #1–#7 (mock) xanh.
+- **DoD**: TEST #1–#7 (mock) xanh. ✅ 2026-12-02 (TEST #7: phía proxy không mock được vì endpoint refresh token cố định — xem PROGRESS).
 
 ## Phase 4 — Session continuity (≈2 ngày)
 - SQLite registry, `--session-id` UUID, `csr resume`, xử lý crash/exit, `--settings` per-session.

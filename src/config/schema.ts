@@ -22,6 +22,8 @@ export const runtimeSchema = z
     proxyDownPolicy: z.enum(['fail', 'direct']).default('fail'),
     /** What happens when every account is spent. notify = Claude Code gets the 429 with the reset time. */
     onAllExhausted: z.enum(['notify', 'hold']).default('notify'),
+    /** How often (ms) `csr` polls the proxy during a session to record account switches; 0 = off. */
+    statusPollMs: z.number().int().min(0).default(5000),
     /** Path to the `claude` executable; resolved on PATH when omitted. */
     claudeBin: z.string().min(1).default('claude'),
     teamclaude: z
@@ -52,12 +54,21 @@ export const runtimeSchema = z
 export const accountsSchema = z
   .object({
     schemaVersion,
-    switchThreshold: z.number().gt(0).max(1).default(0.98),
-    distributeSessions: z.boolean().default(false),
+    /** Utilization (0.01–1) at which TeamClaude moves new requests off an account. */
+    switchThreshold: z.number().min(0.01).max(1).default(0.98),
+    /** Spread new sessions over equal-priority accounts. `true`/`false` mean on/off. */
+    distributeSessions: z
+      .preprocess(
+        (v) => (v === true ? 'on' : v === false ? 'off' : v),
+        z.enum(['off', 'on', 'adaptive', 'load']),
+      )
+      .default('off'),
+    /** Keep conversation→account pins across proxy restarts (prompt-cache reuse). */
     persistSessionAffinity: z.boolean().default(true),
+    /** With runtime.onAllExhausted: hold, how long a request waits for an account to free up. */
+    holdSeconds: z.number().int().min(1).max(3600).default(120),
     /** `teamclaude import` shares Claude Code's own login and can break it (RESEARCH R2). */
     allowImport: z.boolean().default(false),
-    priorities: z.record(z.string(), z.number().int()).default({}),
   })
   .strict();
 

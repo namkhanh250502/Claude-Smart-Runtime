@@ -1,5 +1,6 @@
 import { TeamClaudeAdapter } from './adapters/teamclaude.js';
 import { AccountManager } from './accounts/manager.js';
+import { desiredSettings } from './accounts/settings.js';
 import { loadConfig, type LoadedConfig } from './config/manager.js';
 import { createLogger, type Logger } from './logging/logger.js';
 import { resolveCsrPaths, type CsrPaths } from './paths.js';
@@ -35,6 +36,7 @@ export function createAppContext(opts: { cwd?: string; env?: NodeJS.ProcessEnv }
     logger,
     backupsDir: paths.backupsDir,
     allowImport: loaded.config.accounts.allowImport,
+    rotation: desiredSettings(loaded.config.accounts, loaded.config.runtime),
   });
   return { paths, loaded, logger, adapter, accounts };
 }

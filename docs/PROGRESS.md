@@ -105,3 +105,42 @@ Integration mới (TeamClaude 1.1.32 thật, token giả, upstream giả lập):
 | Config `.csr/` của repo bật được `accounts.allowImport` | Thấp | Bị bỏ qua khi đến từ config project |
 
 Kiểm chứng: 3 unit test mới trong `test/unit/config.test.ts`; chạy lại repo giả lập → `config path` trỏ về `~/.csr/teamclaude/teamclaude.json`, `claudeBin` = `claude` (default), `allowImport` = false, kèm 3 cảnh báo. `pnpm check` → 48/48 test xanh.
+
+## Phase 3 — Automatic rotation + Quota ✅ (mock, 2026-12-02)
+
+Quyết định của người dùng (⚠️ ghi config TeamClaude): khoá không có lệnh CLI được ghi bằng `atomicConfigUpdate` của TeamClaude (process `csr` không đọc token); priority chỉ đặt bằng `csr accounts priority` (bỏ `accounts.priorities`).
+
+| Hạng mục | Kết quả |
+|---|---|
+| Đồng bộ thiết lập | `accounts.yaml` (`switchThreshold`, `distributeSessions` off/on/adaptive/load, `persistSessionAffinity`, `holdSeconds`) + `runtime.onAllExhausted` → config TeamClaude. Chỉ ghi khi khác; snapshot giá trị cũ vào `~/.csr/backups/settings-*.json`. `threshold`/`distribute` qua CLI TeamClaude (proxy đang chạy reload ngay); `holdSeconds`/`persistSessionAffinity` qua `atomicConfigUpdate` (lock + ghi atomic của TeamClaude, allowlist 2 khoá) |
+| Khi nào đồng bộ | Mỗi lần `ensureProxy` (trước khi start proxy ⇒ khoá startup-only có hiệu lực ngay); proxy đang chạy mà khoá startup-only đổi ⇒ cảnh báo `csr proxy restart` |
+| Lệnh mới | `csr proxy sync [--dry-run]`, `csr proxy restart`, `csr quota [--json]`; `csr status [--json]` viết lại: proxy, account hiện tại, thiết lập rotation, thay đổi đang chờ, bảng account, 5 lần đổi account gần nhất |
+| Switch events | Trong lúc `claude` chạy qua proxy, `csr` poll `/teamclaude/status` mỗi `runtime.statusPollMs` (5000 ms), ghi mỗi lần `currentAccount` đổi vào `~/.csr/events/switch-events.jsonl` (600; tên account, trạng thái/quota account bị rời; không token). Bỏ trùng khi 2 session cùng thấy một lần đổi (< 60 s). Fail-open: poll lỗi thì bỏ qua, timer không giữ process |
+| Quota | Đọc `/teamclaude/quota` (5h, 7d, 7d Sonnet, reset); trường thiếu hiển thị `—`, không suy diễn |
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 9 passed (9) · Tests 67 passed (67)
+$ csr status   → "proxy: not running … rotation: threshold 98% · distribute off · all spent: notify (429 at once) · affinity kept across restarts"
+$ csr quota    → "proxy not running … `csr proxy start`" (exit 3)
+$ csr proxy sync → "No TeamClaude config yet: settings are applied when the proxy first starts" (pool rỗng)
+```
+
+Integration (`test/integration/rotation.test.ts`, TeamClaude 1.1.32 thật, token giả, upstream giả lập):
+| Test | TEST_PLAN | Kết quả |
+|---|---|---|
+| Sync 4 khoá vào config TeamClaude; dry-run không ghi; account/token giữ nguyên; idempotent; snapshot không chứa token | — | ✅ |
+| Proxy đang chạy: threshold có hiệu lực ngay (`status.switchThreshold` = 0.75); khoá startup-only ⇒ `restartNeeded` + cảnh báo | — | ✅ |
+| 3 account priority 0/1/2: 3 session đều ở account ưu tiên; `distribute on` + cùng priority: 6 session dùng ≥ 2 account | #2 | ✅ |
+| Rate limit ngắn (retry-after 2s): client nhận 200, < 60 s | #3 | ✅ |
+| 5xx overloaded: chuyển sang account khác, client nhận 200 | — | ✅ |
+| Hết quota 5h ⇒ xoay; switch event +1 (`acct-a → acct-b`, `fromUtil5h: 1`); quota per account đúng | #4 | ✅ |
+| Hết quota 7d: không quay lại account đó trước reset dù upstream đã trả ok | #5 | ✅ |
+| Tất cả hết quota, `hold` 20 s, reset sau 3 s ⇒ client nhận 200 sau khi chờ | #6 (hold) | ✅ |
+| (Phase 1) Tất cả hết quota, `notify` ⇒ 429 | #6 (notify) | ✅ |
+| (Phase 1) 1 account bình thường | #1 | ✅ |
+
+### Giới hạn (ghi rõ)
+- **TEST #7 phía proxy không kiểm thử được offline**: TeamClaude 1.1.32 cố định endpoint refresh `https://platform.claude.com/v1/oauth/token` (không có biến cấu hình), nên test refresh sẽ gửi token giả ra Internet — trái quy tắc test. Đã kiểm thử phía CSR: account `error` ⇒ bảng hiển thị lý do và `csr accounts relogin <tên>` (unit). Kiểm chứng thực tế khi có account thật.
+- `currentAccount` là của cả proxy, không theo từng session; switch events phản ánh account proxy đang ưu tiên. Ghi theo session ở Phase 4 (SQLite + hooks).
+- Một lần đổi diễn ra và quay lại giữa hai lần poll (5 s) có thể không được ghi.

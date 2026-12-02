@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Command } from 'commander';
 import YAML from 'yaml';
@@ -9,6 +10,14 @@ import { formatChecks, runDoctor } from '../doctor/doctor.js';
 import { CsrError, ProxyUnavailableError } from '../errors.js';
 import { buildChildEnv, launchClaude } from '../launcher/launcher.js';
 import { redactString } from '../logging/redact.js';
+import { formatSettingValue } from '../accounts/settings.js';
+import { formatQuotaTable, quotaRows, quotaSchema } from '../quota/quota.js';
+import {
+  currentAccountName,
+  SwitchEventLog,
+  watchSwitches,
+  type SwitchEvent,
+} from '../quota/switch-events.js';
 import { csrVersion } from '../version.js';
 
 /** Flag spellings from the original proposal, mapped onto subcommands (TD-11). */
@@ -61,6 +70,35 @@ function printWarnings(warnings: string[]): void {
   for (const w of warnings) process.stderr.write(`csr: warning: ${w}\n`);
 }
 
+function switchLogPath(app: AppContext): string {
+  return join(app.paths.eventsDir, 'switch-events.jsonl');
+}
+
+function describeRotation(app: AppContext): string {
+  const { accounts, runtime } = app.loaded.config;
+  const hold =
+    runtime.onAllExhausted === 'hold' ? `hold up to ${accounts.holdSeconds}s` : 'notify (429 at once)';
+  return [
+    `threshold ${Math.round(accounts.switchThreshold * 1000) / 10}%`,
+    `distribute ${accounts.distributeSessions}`,
+    `all spent: ${hold}`,
+    `affinity ${accounts.persistSessionAffinity ? 'kept across restarts' : 'not persisted'}`,
+  ].join(' · ');
+}
+
+function formatSwitch(e: SwitchEvent): string {
+  const when = new Date(e.at).toLocaleString('sv-SE').slice(0, 16);
+  const pctOf = (v: number | null | undefined) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+  const why = [
+    e.fromUnavailable ?? e.fromStatus,
+    e.fromUtil5h !== undefined ? `5h ${pctOf(e.fromUtil5h)}` : null,
+    e.fromUtil7d !== undefined ? `7d ${pctOf(e.fromUtil7d)}` : null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  return `${when}  ${e.from ?? '—'} → ${e.to ?? '—'}${why ? `  (${e.from}: ${why})` : ''}`;
+}
+
 function reportChange(change: AccountChange): void {
   if (change.output) process.stdout.write(`${change.output}\n`);
   for (const line of describeChange(change)) process.stdout.write(`csr: ${line}\n`);
@@ -98,10 +136,12 @@ async function runAction(
   const app = ctx();
   const { config } = app.loaded;
   let proxyEnv: Record<string, string> = {};
+  let proxyPort: number | null = null;
   if (!opts.direct) {
     try {
       const endpoint = await app.accounts.ensureProxy();
       proxyEnv = endpoint.env;
+      proxyPort = endpoint.port;
       printWarnings(app.accounts.warnings);
       if (endpoint.started)
         process.stderr.write(`csr: started TeamClaude ${endpoint.version ?? ''} on ${endpoint.baseUrl}\n`);
@@ -124,7 +164,17 @@ async function runAction(
   });
   const spec = { claudeBin: config.runtime.claudeBin, args, cwd: process.cwd(), env: proxyEnv };
   printWarnings(buildChildEnv(spec).warnings);
-  const result = await launchClaude(spec, app.logger);
+  const watcher =
+    proxyPort !== null && config.runtime.statusPollMs > 0
+      ? watchSwitches({
+          adapter: app.adapter,
+          port: proxyPort,
+          log: new SwitchEventLog(switchLogPath(app)),
+          intervalMs: config.runtime.statusPollMs,
+          logger: app.logger,
+        })
+      : null;
+  const result = await launchClaude(spec, app.logger).finally(() => watcher?.stop());
   process.exitCode = result.exitCode ?? (result.signal ? 128 + 1 : 1);
 }
 
@@ -217,6 +267,44 @@ export function buildProgram(passthrough: string[]): Command {
       process.stdout.write(stopped ? 'stopped\n' : 'not running (or not started by csr)\n');
     });
   proxy
+    .command('sync')
+    .description('apply accounts.yaml rotation settings to TeamClaude')
+    .option('--dry-run', 'only show what would change')
+    .action(async (opts: { dryRun?: boolean }) => {
+      const app = ctx();
+      const res = await app.accounts.syncSettings({ dryRun: !!opts.dryRun });
+      if (!res.configExists) {
+        process.stdout.write(
+          'No TeamClaude config yet: settings are applied when the proxy first starts (after `csr accounts add`).\n',
+        );
+        return;
+      }
+      if (res.changes.length === 0) {
+        process.stdout.write('TeamClaude settings already match accounts.yaml\n');
+        return;
+      }
+      for (const c of res.changes) {
+        process.stdout.write(
+          `${opts.dryRun ? 'would set' : 'set'} ${c.key}: ${formatSettingValue(c.from)} → ${formatSettingValue(c.to)}${c.startupOnly ? ' (applies when the proxy starts)' : ''}\n`,
+        );
+      }
+      if (res.snapshot) process.stdout.write(`previous settings: ${res.snapshot}\n`);
+      if (res.restartNeeded)
+        process.stdout.write('the proxy is running: `csr proxy restart` to apply them now\n');
+    });
+  proxy
+    .command('restart')
+    .description('restart the proxy (cuts requests in flight; Claude Code retries them)')
+    .action(async () => {
+      const app = ctx();
+      const stopped = await app.adapter.stop();
+      const ep = await app.accounts.ensureProxy();
+      printWarnings(app.accounts.warnings);
+      process.stdout.write(
+        `${stopped ? 'restarted' : 'started'}: ${ep.baseUrl} (TeamClaude ${ep.version ?? '?'})\n`,
+      );
+    });
+  proxy
     .command('logs')
     .description('show the last proxy log lines')
     .option('-n, --lines <n>', 'number of lines', '40')
@@ -297,31 +385,68 @@ export function buildProgram(passthrough: string[]): Command {
 
   program
     .command('status')
-    .description('proxy and account overview')
-    .option('--json', 'machine-readable output')
+    .description('proxy, rotation settings, accounts and recent account switches')
+    .option('--json', 'machine-readable output (no tokens)')
     .action(async (opts: { json?: boolean }) => {
       const app = ctx();
       const port = app.accounts.resolvePort();
       const health = await app.adapter.health(port);
-      if (!health.ok) {
-        process.stdout.write(`proxy: not running (127.0.0.1:${port})\n`);
-        return;
-      }
-      const s = await app.adapter.status(port);
+      const rows = await app.accounts.list();
+      const current = health.ok ? currentAccountName(await app.adapter.status(port)) : null;
+      const sync = await app.accounts.syncSettings({ dryRun: true });
+      const switches = new SwitchEventLog(switchLogPath(app)).recent(5);
       if (opts.json) {
         process.stdout.write(
-          `${JSON.stringify({ port, version: health.version, accounts: s.accounts }, null, 2)}\n`,
+          `${JSON.stringify(
+            {
+              proxy: { running: health.ok, port, version: health.version ?? null },
+              currentAccount: current,
+              pendingSettings: sync.changes,
+              accounts: rows,
+              recentSwitches: switches,
+            },
+            null,
+            2,
+          )}\n`,
         );
         return;
       }
-      process.stdout.write(`proxy: running 127.0.0.1:${port} (TeamClaude ${health.version ?? '?'})\n`);
-      const pct = (v: number | null | undefined) =>
-        v == null ? '  —' : `${Math.round(v * 100)}%`.padStart(4);
-      for (const a of s.accounts) {
-        process.stdout.write(
-          `  ${a.name.padEnd(28)} ${String(a.status ?? '?').padEnd(10)} 5h ${pct(a.quota?.unified5h)}  7d ${pct(a.quota?.unified7d)}\n`,
+      const out: string[] = [];
+      out.push(
+        health.ok
+          ? `proxy:   running 127.0.0.1:${port} (TeamClaude ${health.version ?? '?'})`
+          : `proxy:   not running (127.0.0.1:${port})`,
+      );
+      if (health.ok) out.push(`current: ${current ?? '—'}`);
+      out.push(`rotation: ${describeRotation(app)}`);
+      if (sync.changes.length) {
+        out.push(
+          `pending: ${sync.changes.map((c) => `${c.key} ${formatSettingValue(c.from)} → ${formatSettingValue(c.to)}`).join(', ')} (applied on next \`csr\` / \`csr proxy sync\`)`,
         );
       }
+      out.push('', formatAccountTable(rows, health.ok));
+      if (switches.length) {
+        out.push('', 'recent switches:');
+        for (const e of switches) out.push(`  ${formatSwitch(e)}`);
+      }
+      process.stdout.write(`${out.join('\n')}\n`);
+    });
+
+  program
+    .command('quota')
+    .description('5h / 7d quota per account and for the pool (needs the proxy running)')
+    .option('--json', 'machine-readable output')
+    .action(async (opts: { json?: boolean }) => {
+      const app = ctx();
+      const port = app.accounts.resolvePort();
+      if (!(await app.adapter.health(port)).ok) {
+        throw new ProxyUnavailableError(
+          `proxy not running on 127.0.0.1:${port}`,
+          'Quota comes from the running proxy: `csr proxy start`.',
+        );
+      }
+      const data = quotaRows(quotaSchema.parse(await app.adapter.quota(port)));
+      process.stdout.write(opts.json ? `${JSON.stringify(data, null, 2)}\n` : `${formatQuotaTable(data)}\n`);
     });
 
   return program;

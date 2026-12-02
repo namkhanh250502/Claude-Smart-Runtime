@@ -20,7 +20,8 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 
 - Phase 0 (khung dự án) ✅ · Phase 1 (tích hợp TeamClaude, launcher) ✅
 - Phase 2 (quản lý account: `csr accounts …`) ✅ phần tự động; ⏳ còn kiểm chứng với ≥2 account thật (người dùng tự đăng nhập trên trình duyệt).
-- Tiếp theo: Phase 3 (rotation + quota) → 4 (session continuity) → 5/6/7 (router, context, usage; độc lập) → 8 (CLI hoàn chỉnh, uninstall).
+- Phase 3 (rotation settings, `csr quota`/`status`, switch events) ✅ với mock.
+- Tiếp theo: Phase 4 (session continuity) → 5/6/7 (router, context, usage; độc lập) → 8 (CLI hoàn chỉnh, uninstall).
 - Luôn kiểm tra `docs/PROGRESS.md` để biết trạng thái mới nhất trước khi bắt đầu phase mới.
 
 ## Cấu trúc code
@@ -35,6 +36,9 @@ src/
   accounts/manager.ts          # AccountManager: ensureProxy, list/add/relogin/disable/enable/priority/remove/import
   accounts/metadata.ts         # allowlist metadata (không token), snapshot backup, siết quyền file
   accounts/format.ts           # bảng `csr accounts`, mô tả thay đổi
+  accounts/settings.ts         # rotation settings: accounts.yaml ↔ TeamClaude (diff, startup-only keys)
+  quota/quota.ts               # parse /teamclaude/quota, bảng `csr quota`
+  quota/switch-events.ts       # poll /teamclaude/status khi session chạy → ~/.csr/events/switch-events.jsonl
   launcher/launcher.ts         # spawn claude, stdio inherit, env proxy, exit code
   doctor/doctor.ts             # kiểm tra môi trường (chỉ đọc)
   logging/{logger,redact}.ts   # pino → ~/.csr/logs, redaction token
@@ -59,7 +63,7 @@ Integration test cần TeamClaude đã vendor (`~/.csr/vendor` hoặc `CSR_TEST_
 1. **Không bao giờ đọc, in, log hay lưu token.** Metadata account lấy qua allowlist (`toAccountInfos`). Output của TeamClaude phải qua `redactString`. Test phải kiểm tra không lộ `sk-ant`.
 2. **Không đụng** `~/.claude`, `~/.claude.json`, Keychain của Claude Code, `~/.config/teamclaude.json`. Mọi file của CSR nằm trong `~/.csr` (đổi được bằng `CSR_HOME`). Hook/settings sau này inject theo từng lần chạy (`--settings`), không sửa file global.
 3. **Config project (`.csr/` trong repo) không được đặt** `runtime.claudeBin`, `runtime.teamclaude.*`, `accounts.allowImport` (`PROJECT_FORBIDDEN_KEYS`). Thêm khoá nhạy cảm mới thì thêm vào danh sách đó. `configPath` phải tuyệt đối hoặc `~/`.
-4. **Thay đổi pool account đi qua CLI TeamClaude** (nó ghi dưới lock của nó), không tự sửa `teamclaude.json`. Trước thay đổi: snapshot metadata vào `~/.csr/backups`; sau thay đổi: thư mục 700, file 600.
+4. **Thay đổi pool account và thiết lập TeamClaude đi qua CLI TeamClaude**, hoặc `atomicConfigUpdate` của TeamClaude (`adapter.updateStartupSettings`, chỉ khoá trong allowlist) khi không có lệnh CLI. Không tự sửa `teamclaude.json`. Trước thay đổi: snapshot metadata vào `~/.csr/backups`; sau thay đổi: thư mục 700, file 600.
 5. **Không retry, không rewrite request, không sửa transcript** ở tầng CSR (TD-07). Hook/statusline của CSR phải fail-open.
 6. `teamclaude import` bị chặn (dùng chung refresh token với Claude Code). Không dùng `sx`, extra usage, auto-redeem, warmup, callback.net (TD-09). Proxy chỉ bind 127.0.0.1 (TD-10).
 7. Các bước có ⚠️ trong `IMPLEMENTATION_PLAN.md` (đụng OAuth credentials, ghi config TeamClaude, đổi kiến trúc) phải hỏi người dùng trước.

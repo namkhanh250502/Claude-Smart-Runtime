@@ -101,10 +101,36 @@ export interface Snapshot {
 }
 
 /**
- * Write the pool's metadata (no tokens) to ~/.csr/backups before an account
- * change, so the previous names, priorities and enabled state can be read
- * back. Keeps the newest `keep` snapshots.
+ * Write non-secret state to ~/.csr/backups before a change, so what was there
+ * can be read back. Keeps the newest `keep` snapshots of the same kind.
  */
+export function writeSnapshot(
+  backupsDir: string,
+  kind: 'accounts' | 'settings',
+  action: string,
+  data: Record<string, unknown>,
+  keep = 20,
+  now: Date = new Date(),
+): string {
+  mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+  const stamp = now.toISOString().replace(/[:.]/g, '-');
+  const safeAction = action.replace(/[^a-z0-9-]/gi, '_');
+  const path = join(backupsDir, `${kind}-${stamp}-${safeAction}.json`);
+  writeFileSync(
+    path,
+    `${JSON.stringify({ takenAt: now.toISOString(), before: action, ...data }, null, 2)}\n`,
+    {
+      mode: 0o600,
+    },
+  );
+  const old = readdirSync(backupsDir)
+    .filter((f) => f.startsWith(`${kind}-`) && f.endsWith('.json'))
+    .sort();
+  for (const f of old.slice(0, Math.max(0, old.length - keep))) rmSync(join(backupsDir, f), { force: true });
+  return path;
+}
+
+/** Snapshot the pool's metadata (no tokens) before an account change. */
 export function snapshotAccounts(
   backupsDir: string,
   action: string,
@@ -112,18 +138,6 @@ export function snapshotAccounts(
   keep = 20,
   now: Date = new Date(),
 ): Snapshot {
-  mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
-  const stamp = now.toISOString().replace(/[:.]/g, '-');
-  const safeAction = action.replace(/[^a-z0-9-]/gi, '_');
-  const path = join(backupsDir, `accounts-${stamp}-${safeAction}.json`);
-  writeFileSync(
-    path,
-    `${JSON.stringify({ takenAt: now.toISOString(), before: action, accounts }, null, 2)}\n`,
-    { mode: 0o600 },
-  );
-  const old = readdirSync(backupsDir)
-    .filter((f) => f.startsWith('accounts-') && f.endsWith('.json'))
-    .sort();
-  for (const f of old.slice(0, Math.max(0, old.length - keep))) rmSync(join(backupsDir, f), { force: true });
+  const path = writeSnapshot(backupsDir, 'accounts', action, { accounts }, keep, now);
   return { path, accounts: accounts.length };
 }

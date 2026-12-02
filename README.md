@@ -15,9 +15,11 @@ csr --direct                 # chạy claude trực tiếp, không qua proxy
 Kiểm tra và điều khiển:
 
 ```bash
-csr status              # proxy đang chạy không, quota 5h/7d của từng account
+csr status              # proxy, account đang dùng, thiết lập rotation, các lần đổi account gần đây
+csr quota               # quota 5h / 7d / 7d Sonnet và thời điểm reset của từng account
 csr doctor              # kiểm tra môi trường (node, claude, teamclaude, quyền file)
-csr proxy start | stop  # bật/tắt proxy
+csr proxy start | stop | restart
+csr proxy sync          # áp thiết lập rotation trong accounts.yaml cho TeamClaude (--dry-run để xem trước)
 csr proxy logs          # xem log proxy
 csr config print        # xem cấu hình đang dùng
 csr config explain <key>  # xem một giá trị cấu hình lấy từ đâu
