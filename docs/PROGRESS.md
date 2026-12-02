@@ -354,3 +354,40 @@ Per account (TeamClaude history, window 30d, every request through the proxy):
 - Statusline chưa hiện tên account (plan ban đầu `acct a (5h …)`): cần hỏi proxy mỗi lần render; account theo session xem ở `csr sessions`/`csr usage`.
 - Lời gọi tóm tắt khi compact và classifier `claude -p --no-session-persistence` không có trong transcript ⇒ chỉ thấy qua TeamClaude.
 - Định dạng transcript là nội bộ của Claude Code; đổi định dạng ⇒ usage từ transcript rỗng (vẫn còn số TeamClaude nếu bật).
+
+## Phase 8 — Unified CLI, docs, rollback ✅ (2026-12-02)
+
+| Hạng mục | Kết quả |
+|---|---|
+| Alias cờ | `--status`, `--accounts`, `--quota`, `--usage`, `--config`, `--doctor` (có từ Phase 1) + `--resume`, `--sessions`, `--route`, `--uninstall` ⇒ subcommand, chỉ khi là tham số đầu tiên (không lẫn với cờ của `claude` sau `--`) |
+| `csr uninstall` | Mặc định: dừng proxy do csr khởi động, xoá `vendor`, `sessions`, `logs`, `run`; giữ `config`, `teamclaude` (tài khoản + token), `csr.db`, `backups`. `--purge`: xoá cả những mục đó rồi xoá `~/.csr` nếu trống; báo rằng mỗi tài khoản phải đăng nhập lại; hỏi xác nhận (`--yes` để bỏ qua; không có terminal mà thiếu `--yes` ⇒ exit 2). `--dry-run` chỉ liệt kê |
+| An toàn khi xoá | Chỉ xoá mục CSR biết tên trong `CSR_HOME`, không bao giờ xoá cả thư mục; file lạ được giữ và liệt kê; symlink bị xoá như link (không theo vào đích). Từ chối khi `CSR_HOME` là `/`, là/chứa thư mục home, hoặc chứa/nằm trong thư mục của Claude Code; từ chối khi còn session `csr` đang chạy. Config TeamClaude đặt ngoài `CSR_HOME` được để nguyên (có ghi chú). Config hỏng vẫn gỡ được (dùng mặc định) |
+| Tài liệu | `docs/INSTALL_MACOS.md` (cài, nvm, terminal IntelliJ/JetBrains bằng `~/.zshrc` + alias tuỳ chọn, không sửa cấu hình IDE, gỡ cài đặt), `docs/USAGE.md` (mọi lệnh, theo help thật của CLI; xử lý sự cố). `ARCHITECTURE.md` cập nhật bảng lệnh (`compact-advice` dự kiến được thay bằng `csr doctor context`; không có `config edit`) |
+| Cài vào PATH | `npm install -g .` (kiểm chứng trong prefix tạm: tạo `bin/csr → …/dist/cli.js`, `csr --version` = 0.1.0, `csr doctor` chạy; `npm rm -g claude-smart-runtime` gỡ sạch) |
+
+### Phát hiện khi kiểm chứng trên Claude Code 2.1.334
+- MCP tool mặc định được **hoãn** sau ToolSearch (request chỉ có tên tool, không có schema); TEST #17 đặt `ENABLE_TOOL_SEARCH=false` để định nghĩa đầy đủ nằm trong `tools` và kiểm được trực tiếp.
+- Test e2e chạy `claude` trực tiếp phải dùng `spawn` bất đồng bộ: mock API chạy trong cùng process test, `spawnSync` làm nó không trả lời được.
+
+### Lệnh và kết quả
+```
+$ pnpm check   → typecheck 0 lỗi · lint 0 lỗi · Test Files 16 passed (16) · Tests 165 passed (165)  (~82 s, gồm integration + e2e, không test nào skip)
+$ csr uninstall --dry-run
+remove  …/.csr/vendor
+remove  …/.csr/logs
+keep    …/.csr/config
+keep    …/.csr/csr.db
+$ CSR_HOME=$HOME csr uninstall --purge --yes
+csr: CSR_HOME is …, which holds your home folder or Claude Code's files: refusing to remove anything     (exit 2)
+```
+
+| Test | TEST_PLAN | Loại | Kết quả |
+|---|---|---|---|
+| Pool A→B (A trả 429 hết quota sau khi đã gọi MCP tool): sau khi đổi sang B, mọi request vẫn có tool `mcp__echo__echo`, skill `csr-probe-skill` và kết quả MCP trước đó; MCP server chạy đúng 2 lần (`before switch`, `after switch`); session ghi account `acct-b` | #17 | E2E (Claude Code + TeamClaude thật) | ✅ |
+| Chạy session qua pool, proxy đang chạy ⇒ `uninstall --purge --dry-run` không xoá gì; thiếu `--yes` không có terminal ⇒ exit 2; `--purge --yes` dừng proxy, xoá `~/.csr`, symlink vendor bị xoá còn đích giữ nguyên; `~/.claude/settings.json` cùng sha256 với trước khi cài; `claude -p` chạy trực tiếp thành công | DoD rollback, §3 | E2E | ✅ |
+| Mặc định giữ config/tài khoản/csr.db/backups; `--purge` xoá hết, file Claude Code byte-identical; giữ file lạ, không theo symlink; từ chối HOME, cha của HOME, `/`, trong `~/.claude`; config TeamClaude ngoài CSR_HOME; không có gì để xoá; alias cờ | — | Unit | ✅ |
+
+### Giới hạn (ghi rõ)
+- TEST #17 với chế độ mặc định (MCP hoãn sau ToolSearch) chưa có e2e riêng; về nguyên tắc như nhau vì `claude` vẫn là cùng một process và MCP server không biết tới proxy.
+- `csr uninstall` không thu hồi token tài khoản ở phía Anthropic: `--purge` chỉ xoá bản lưu cục bộ.
+- Hướng dẫn IntelliJ dựa trên việc terminal của IDE dùng shell đăng nhập của người dùng; chưa thử trên một IDE thật trong phiên này.

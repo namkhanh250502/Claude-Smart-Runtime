@@ -36,10 +36,11 @@ csr config print        # xem cấu hình đang dùng
 csr config explain <key>  # xem một giá trị cấu hình lấy từ đâu
 ```
 
-Lần đầu cài:
+Lần đầu cài (chi tiết, terminal của IntelliJ: `docs/INSTALL_MACOS.md`; toàn bộ lệnh: `docs/USAGE.md`):
 
 ```bash
 pnpm install && pnpm build
+npm install -g .        # đưa lệnh csr vào PATH
 csr proxy install       # cài TeamClaude vào ~/.csr/vendor
 ```
 
@@ -77,4 +78,4 @@ claude ──ANTHROPIC_BASE_URL──► TeamClaude proxy (127.0.0.1:3456) ─�
 - Token của các tài khoản trong pool nằm riêng ở `~/.csr/teamclaude/teamclaude.json` (quyền 0600). Mọi file của `csr` đều nằm trong `~/.csr`.
 - Log không bao giờ chứa token.
 
-Muốn quay về Claude Code nguyên bản: chạy `csr proxy stop` rồi xóa `~/.csr`. Lệnh `claude` vẫn dùng được độc lập bất cứ lúc nào.
+Muốn quay về Claude Code nguyên bản: `csr uninstall` (giữ config và tài khoản) hoặc `csr uninstall --purge` (xoá toàn bộ `~/.csr`), rồi `npm rm -g claude-smart-runtime`. Lệnh `claude` vẫn dùng được độc lập bất cứ lúc nào.

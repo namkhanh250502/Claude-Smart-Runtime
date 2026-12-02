@@ -179,19 +179,19 @@ Thiết kế subcommand (khả thi hơn flag kiểu `--status` vì flag lạ s�
 |---|---|
 | `csr [prompt] [-m model] [-- <args claude>]` | Chạy Claude Code qua runtime |
 | `csr resume [id] [--last]` | Resume session (cùng session ID) |
+| `csr sessions [--all]` | Danh sách session |
 | `csr status` | Proxy, account hiện tại, quota, session đang chạy |
 | `csr accounts [list|add|relogin|disable|enable|priority|remove]` | Quản lý account (bọc TeamClaude) |
 | `csr quota` | Quota 5h/7d/per-model mọi account |
 | `csr usage [--session id] [--since 7d]` | Thống kê token/model/account |
 | `csr route "<prompt>"` | Dry-run Model Router, in Classification |
-| `csr compact-advice` | Phân tích context session gần nhất |
-| `csr doctor [context]` | Kiểm tra môi trường, quyền file, phiên bản |
-| `csr config [print|explain <key>|edit|validate]` | Cấu hình |
-| `csr proxy [start|stop|logs]` | Điều khiển TeamClaude |
+| `csr doctor [context]` | Kiểm tra môi trường, quyền file, phiên bản; `context`: CLAUDE.md, MCP, skills, token trước/sau compact (thay cho `compact-advice` dự kiến ban đầu) |
+| `csr config [print|explain <key>|validate|path]` | Cấu hình (không có `edit`: sửa file YAML trực tiếp) |
+| `csr proxy [install|start|stop|restart|sync|logs]` | Điều khiển TeamClaude |
 | `csr hook <event>` / `csr statusline` | Nội bộ, được gọi từ Claude Code |
-| `csr uninstall [--purge]` | Rollback |
+| `csr uninstall [--purge] [--dry-run] [--yes]` | Rollback: mặc định giữ config/account/csr.db; `--purge` xoá toàn bộ `~/.csr` |
 
-`--model`, `--resume`, `--status`… được **alias** sang subcommand để tương thích đề xuất ban đầu (`csr --status` ⇒ `csr status`).
+`--status`, `--accounts`, `--quota`, `--usage`, `--config`, `--doctor`, `--resume`, `--sessions`, `--route`, `--uninstall` được **alias** sang subcommand khi là tham số đầu tiên (`csr --status` ⇒ `csr status`); `-m/--model` là option thật.
 
 ### 3.9 Logging & Monitoring 🟩
 - **Pino** JSON → `~/.csr/logs/csr-YYYYMMDD.log` (rotate 7 ngày), level qua `CSR_LOG_LEVEL`. Hook chạy trong process ngắn ⇒ ghi log đồng bộ, không in ra stdout (stdout của hook có ý nghĩa với Claude Code).

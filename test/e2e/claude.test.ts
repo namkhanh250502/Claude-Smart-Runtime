@@ -1,5 +1,15 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +31,8 @@ import { fakeAccount, freePort, hasVendoredTeamClaude, VENDOR_DIR } from '../hel
  * credential, and each test asserts there was none.
  */
 const CLI = fileURLToPath(new URL('../../dist/cli.js', import.meta.url));
+const MCP_SERVER = fileURLToPath(new URL('../helpers/mock-mcp-server.mjs', import.meta.url));
+const sha = (p: string) => createHash('sha256').update(readFileSync(p)).digest('hex');
 const hasClaude = spawnSync('claude', ['--version'], { stdio: 'ignore' }).status === 0;
 
 interface Env {
@@ -453,6 +465,109 @@ describe.skipIf(!hasClaude)('real Claude Code through csr (mock API, temp HOME)'
       }
       // A's 429 was retried on B inside the proxy: not a refusal of the pool, and no tokens for A.
       expect(report.accounts!.accounts.find((a) => a.account === 'acct-a')?.tokens ?? 0).toBe(0);
+    });
+
+    it('MCP tools and skills keep working across an account switch (TEST #17)', async () => {
+      await withPool();
+      // Claude Code 2.1.334 defers MCP tools behind ToolSearch by default (names only); with tool
+      // search off their full definitions are in every request, which is what this test inspects.
+      e.env.ENABLE_TOOL_SEARCH = 'false';
+      const mcpLog = join(e.root, 'mcp.log');
+      writeFileSync(
+        join(e.root, 'mcp.json'),
+        JSON.stringify({
+          mcpServers: {
+            echo: { command: process.execPath, args: [MCP_SERVER], env: { MOCK_MCP_LOG: mcpLog } },
+          },
+        }),
+      );
+      mkdirSync(join(e.work, '.claude', 'skills', 'csr-probe-skill'), { recursive: true });
+      writeFileSync(
+        join(e.work, '.claude', 'skills', 'csr-probe-skill', 'SKILL.md'),
+        '---\nname: csr-probe-skill\ndescription: Probe skill used by the csr e2e test\n---\nSay probe.\n',
+      );
+      const switched = { done: false };
+      api.script = (n, req) => {
+        const tools = JSON.stringify(req.body.tools ?? []);
+        if (!tools.includes('mcp__echo__echo')) return { kind: 'text', text: 'no mcp tool' };
+        // First request: on A, call the MCP tool. Then A runs out of quota: the proxy moves to B.
+        if (accountOf(req) === 'A') {
+          if (n === 1) return { kind: 'tool_use', name: 'mcp__echo__echo', input: { text: 'before switch' } };
+          switched.done = true;
+          return { kind: 'quota-rejected' };
+        }
+        if (!req.text.includes('echo: after switch'))
+          return { kind: 'tool_use', name: 'mcp__echo__echo', input: { text: 'after switch' } };
+        return { kind: 'text', text: 'all done' };
+      };
+      const res = await csr(e, [
+        '--',
+        '-p',
+        'use the echo tool',
+        '--mcp-config',
+        join(e.root, 'mcp.json'),
+        '--allowedTools',
+        'mcp__echo__echo',
+      ]);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('all done');
+      expect(switched.done).toBe(true);
+      const main = api.mainRequests().filter((r) => r.usage || accountOf(r) === 'A');
+      const onB = main.filter((r) => accountOf(r) === 'B');
+      expect(onB.length).toBeGreaterThanOrEqual(2);
+      for (const r of onB) {
+        // After the switch: same tools, same skill, earlier MCP results still in the conversation.
+        expect(JSON.stringify(r.body.tools)).toContain('mcp__echo__echo');
+        expect(r.text).toContain('csr-probe-skill');
+        expect(r.text).toContain('echo: before switch');
+      }
+      // The MCP server really ran both calls, once each, in the same session.
+      expect(readFileSync(mcpLog, 'utf8').trim().split('\n')).toEqual(['before switch', 'after switch']);
+      const s = new SessionRegistry(openDb(join(e.csrHome, 'csr.db'))).list()[0]!;
+      expect(s.lastAccount).toBe('acct-b');
+    });
+
+    it('uninstall --purge removes csr; Claude Code files are byte-identical and claude still runs (rollback DoD)', async () => {
+      const settings = join(e.home, '.claude', 'settings.json');
+      mkdirSync(join(e.home, '.claude'), { recursive: true });
+      writeFileSync(settings, JSON.stringify({ model: 'sonnet', theme: 'dark' }, null, 2));
+      const before = sha(settings);
+      await withPool();
+      api.script = () => ({ kind: 'text', text: 'through csr' });
+      expect((await csr(e, ['--', '-p', 'hello'])).stdout).toContain('through csr');
+      expect((await csr(e, ['status'])).stdout).toMatch(/proxy:\s+running/);
+
+      const dry = await csr(e, ['uninstall', '--purge', '--dry-run']);
+      expect(dry.code).toBe(0);
+      expect(dry.stdout).toContain(`remove  ${join(e.csrHome, 'teamclaude')}`);
+      expect(existsSync(e.csrHome)).toBe(true);
+      // --purge without --yes and no terminal: refuses rather than guess.
+      expect((await csr(e, ['uninstall', '--purge'])).code).toBe(2);
+
+      const res = await csr(e, ['uninstall', '--purge', '--yes']);
+      expect(res.code).toBe(0);
+      expect(res.stdout).toContain('stopped the TeamClaude proxy');
+      expect(res.stdout).toContain(`removed ${e.csrHome}`);
+      expect(existsSync(e.csrHome)).toBe(false);
+      expect(existsSync(VENDOR_DIR)).toBe(true); // the vendor symlink went, not its target
+      expect(sha(settings)).toBe(before);
+
+      // claude on its own, straight to the API.
+      api.script = () => ({ kind: 'text', text: 'plain claude' });
+      // Async: the mock API answers from this very process, so a blocking spawn would hang it.
+      const plain = await new Promise<{ status: number | null; stdout: string }>((resolve, reject) => {
+        const child = spawn('claude', ['-p', 'hi'], {
+          cwd: e.work,
+          env: e.env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+        child.on('error', reject);
+        child.on('close', (status) => resolve({ status, stdout }));
+      });
+      expect(plain.status).toBe(0);
+      expect(plain.stdout).toContain('plain claude');
     });
 
     it('a stream cut after the header reaches Claude Code, which retries; neither csr nor the proxy resends (TEST #12, after header)', async () => {

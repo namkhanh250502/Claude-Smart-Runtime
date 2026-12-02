@@ -37,7 +37,7 @@ Mọi test tự động dùng `XDG_CONFIG_HOME`/`HOME` tạm, **không bao giờ
 ## 3. Kiểm thử an toàn & rollback
 - Redaction: log không chứa chuỗi khớp `sk-ant-` trong mọi test (assert trên file log).
 - Checksum `~/.claude/settings.json`, `~/.claude.json` (trong HOME tạm) không đổi sau mọi lệnh CSR.
-- `csr uninstall` ⇒ không còn file CSR, `claude` chạy trực tiếp được.
+- `csr uninstall --purge` ⇒ không còn file CSR, `~/.claude/settings.json` cùng sha256 với trước khi cài, `claude` chạy trực tiếp được (e2e). `CSR_HOME` trỏ vào HOME, `/` hoặc thư mục Claude Code ⇒ từ chối (unit).
 - Quyền file: `~/.csr` 0700, `csr.db` 0600; `csr doctor` báo lỗi khi `teamclaude.json` khác 0600.
 
 ## 4. Model Router

@@ -14,7 +14,7 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 - **CSR** là lớp điều phối mỏng: launcher, quản lý account (bọc CLI TeamClaude), config, doctor. Các phase sau thêm quota, session registry, model router, context optimizer, usage tracker.
 - Mặc định **base-URL mode** (chỉ đặt `ANTHROPIC_BASE_URL`), không MITM (TD-05).
 
-Đọc thêm khi cần: `docs/ARCHITECTURE.md` (module, nguyên tắc), `docs/TECHNICAL_DECISIONS.md` (TD-01…TD-11), `docs/IMPLEMENTATION_PLAN.md` (phase + DoD), `docs/PROGRESS.md` (bằng chứng từng phase), `docs/CONFIGURATION.md`, `docs/TEST_PLAN.md`, `docs/RESEARCH.md`.
+Đọc thêm khi cần: `docs/USAGE.md`, `docs/INSTALL_MACOS.md`, `docs/ARCHITECTURE.md` (module, nguyên tắc), `docs/TECHNICAL_DECISIONS.md` (TD-01…TD-11), `docs/IMPLEMENTATION_PLAN.md` (phase + DoD), `docs/PROGRESS.md` (bằng chứng từng phase), `docs/CONFIGURATION.md`, `docs/TEST_PLAN.md`, `docs/RESEARCH.md`.
 
 ## Trạng thái
 
@@ -25,7 +25,8 @@ csr ──spawn──► claude ──ANTHROPIC_BASE_URL──► TeamClaude (12
 - Phase 5 (model router: rule VI/EN + LLM classifier opt-in qua `claude -p`, `--fallback-model`, subagent `csr-*`, hint `UserPromptSubmit`, `csr route`) ✅.
 - Phase 6 (context optimizer: PreCompact template + anchors, re-inject sau auto-compact, `autoCompactPct`, statusline opt-in, advisory Read lớn, `csr doctor context`) ✅ với Claude Code thật + mock API; ⏳ đo token trên session thật.
 - Phase 7 (usage: transcript → `usage_events` qua hook Stop/SessionEnd, snapshot statusline, lịch sử theo account của TeamClaude opt-in, `csr usage`) ✅ với Claude Code thật + mock API + TeamClaude thật.
-- Tiếp theo: 8 (CLI hoàn chỉnh, uninstall).
+- Phase 8 (alias cờ, `csr uninstall [--purge]`, TEST #17 MCP/skills sau khi đổi account, `docs/INSTALL_MACOS.md`, `docs/USAGE.md`) ✅.
+- Còn ⏳: kiểm chứng với account thật (Phase 2), đo token compact trên session thật (Phase 6).
 - Luôn kiểm tra `docs/PROGRESS.md` để biết trạng thái mới nhất trước khi bắt đầu phase mới.
 
 ## Cấu trúc code
@@ -61,6 +62,7 @@ src/
   optimizer/{statusline,doctor-context}.ts # `csr statusline`, `csr doctor context` (chỉ đọc)
   usage/tracker.ts             # đọc usage từ transcript (offset, khử trùng theo message id, subagents), snapshot statusline
   usage/report.ts              # tổng hợp theo model/ngày/session + account (TeamClaude /teamclaude/usage), `csr usage`
+  uninstall/uninstall.ts       # chỉ xoá mục CSR biết tên trong CSR_HOME; từ chối HOME, /, ~/.claude
   launcher/launcher.ts         # spawn claude, stdio inherit, env proxy, exit code
   doctor/doctor.ts             # kiểm tra môi trường (chỉ đọc)
   logging/{logger,redact}.ts   # pino → ~/.csr/logs, redaction token
@@ -68,6 +70,7 @@ src/
 test/fixtures/router-*.json    # golden set (112) + held-out (64, viết độc lập với rule): accuracy ≥ 85%
 test/unit/                     # không cần TeamClaude
 test/integration/              # TeamClaude thật + mock upstream (test/helpers), token giả, chỉ 127.0.0.1
+test/helpers/mock-mcp-server.mjs # MCP server stdio tối giản cho e2e (TEST #17)
 ```
 
 ## Lệnh

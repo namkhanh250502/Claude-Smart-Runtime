@@ -35,6 +35,12 @@ import { createRouter, routeLaunch } from '../router/launch.js';
 import { parseTiers, type HintOptions } from '../router/hints.js';
 import type { RouteDecision } from '../router/router.js';
 import { openDb } from '../store/db.js';
+import { executeUninstall, planUninstall } from '../uninstall/uninstall.js';
+import { TeamClaudeAdapter } from '../adapters/teamclaude.js';
+import { configSchema } from '../config/schema.js';
+import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { pidAlive } from '../session/registry.js';
 import { csrVersion } from '../version.js';
 
 /** Flag spellings from the original proposal, mapped onto subcommands (TD-11). */
@@ -45,6 +51,10 @@ const FLAG_ALIASES: Record<string, string[]> = {
   '--usage': ['usage'],
   '--config': ['config', 'print'],
   '--doctor': ['doctor'],
+  '--resume': ['resume'],
+  '--sessions': ['sessions'],
+  '--route': ['route'],
+  '--uninstall': ['uninstall'],
 };
 
 export function splitArgv(argv: string[]): { csr: string[]; claude: string[] } {
@@ -325,6 +335,90 @@ function hintOptions(opts: { model?: string; threshold?: string; tiers?: string 
   const threshold = Number(opts.threshold);
   if (!opts.model || !tiers || !Number.isFinite(threshold)) return {};
   return { promptHints: { model: opts.model, threshold, tiers } };
+}
+
+/**
+ * `csr uninstall`. Works with a broken config file too: it then falls back to
+ * the default TeamClaude location and port, and says so.
+ */
+async function uninstallAction(opts: { purge?: boolean; dryRun?: boolean; yes?: boolean }) {
+  const paths = resolveCsrPaths(process.env);
+  let adapter: TeamClaudeAdapter;
+  let port: number;
+  try {
+    const app = ctx();
+    adapter = app.adapter;
+    port = app.accounts.resolvePort();
+  } catch (err) {
+    process.stderr.write(`csr: config not readable (${(err as Error).message}); using defaults\n`);
+    const d = configSchema.parse({ runtime: {}, accounts: {}, models: {}, routing: {}, context: {} });
+    const tc = d.runtime.teamclaude;
+    adapter = new TeamClaudeAdapter({
+      paths,
+      version: tc.version,
+      configPath: join(paths.teamclaudeDir, 'teamclaude.json'),
+      port: tc.port,
+      startTimeoutMs: tc.startTimeoutMs,
+    });
+    port = adapter.readConfigSummary().exists ? adapter.readConfigSummary().port : tc.port;
+  }
+  const plan = planUninstall(paths, { purge: !!opts.purge, teamclaudeConfigPath: adapter.configPath });
+  if (plan.refuse) throw new CsrError(plan.refuse, 'UNSAFE_CSR_HOME', 2);
+
+  // A running session still reads its settings file and writes csr.db.
+  if (existsSync(paths.dbPath)) {
+    const db = openDb(paths.dbPath);
+    try {
+      const live = new SessionRegistry(db)
+        .list({ status: 'running' })
+        .filter((s) => s.pid && s.pid !== process.pid && pidAlive(s.pid));
+      if (live.length) {
+        throw new CsrError(
+          `${live.length} csr session(s) still running (${live.map((s) => s.csrId.slice(0, 8)).join(', ')})`,
+          'SESSION_RUNNING',
+          2,
+          'Exit them first, then run `csr uninstall` again.',
+        );
+      }
+    } finally {
+      db.close();
+    }
+  }
+
+  const lines = [
+    ...plan.remove.map((p) => `remove  ${p}`),
+    ...plan.keep.map((p) => `keep    ${p}`),
+    ...plan.outside.map((p) => `outside ${p} (TeamClaude config set outside CSR_HOME: not touched)`),
+  ];
+  process.stdout.write(`${lines.length ? lines.join('\n') : `nothing to remove in ${plan.home}`}\n`);
+  if (opts.purge && plan.remove.some((p) => p.endsWith('teamclaude'))) {
+    process.stdout.write(
+      'The account pool goes with it: each account must be signed in again (`csr accounts add`) to use csr later.\n' +
+        "Claude Code's own login is separate and stays.\n",
+    );
+  }
+  if (opts.dryRun) return;
+  if (opts.purge && !opts.yes && !(await confirm('Remove all of the above?'))) {
+    process.stdout.write('cancelled\n');
+    return;
+  }
+
+  if (await adapter.stop()) process.stdout.write('stopped the TeamClaude proxy\n');
+  if ((await adapter.health(port, 1000)).ok) {
+    process.stderr.write(
+      `csr: a TeamClaude proxy is still answering on 127.0.0.1:${port} (not started by csr): left running\n`,
+    );
+  }
+  const res = executeUninstall(plan);
+  if (res.homeRemoved) process.stdout.write(`removed ${plan.home}\n`);
+  for (const p of res.leftovers) process.stdout.write(`left    ${p} (not created by csr)\n`);
+  process.stdout.write(
+    [
+      'done. `claude` works on its own as before; ~/.claude was not touched.',
+      'To remove the csr command itself: `npm rm -g claude-smart-runtime` (or `pnpm remove -g claude-smart-runtime`),',
+      'and delete any `alias claude=csr` line you added to your shell profile.',
+    ].join('\n') + '\n',
+  );
 }
 
 export function formatRouteDecision(d: RouteDecision, enabled: boolean): string {
@@ -713,6 +807,19 @@ export function buildProgram(passthrough: string[]): Command {
         .map((v) => v.trim())
         .filter((v): v is 'model' | 'day' | 'session' => ['model', 'day', 'session'].includes(v));
       process.stdout.write(`${formatUsageReport(report, { by })}\n`);
+    });
+
+  program
+    .command('uninstall')
+    .description('stop the proxy and remove what csr installed (~/.claude is never touched)')
+    .option(
+      '--purge',
+      'also remove config, the account pool (its tokens), csr.db and backups: all of CSR_HOME',
+    )
+    .option('--dry-run', 'only show what would be removed')
+    .option('-y, --yes', 'do not ask for confirmation')
+    .action(async (opts: { purge?: boolean; dryRun?: boolean; yes?: boolean }) => {
+      await uninstallAction(opts);
     });
 
   program
